@@ -410,6 +410,41 @@ describe('runCommand setup prefix joining', () => {
   })
 })
 
+describe('failure diagnostic labels the environment it actually shows', () => {
+  /**
+   * Round 34 measured this line permanently empty on the live deployment
+   * (`[env] 宿主环境：AMENT_PREFIX_PATH= COLCON_PREFIX_PATH=`) and round 35 asked
+   * why: these values come from the PLUGIN process, while the setup chain is
+   * prepended inside the child's `bash -lc`. So empty is the normal reading —
+   * but a line labelled "宿主环境" reads like "the host has no ROS2", which is
+   * what sent one round looking in the wrong place. The label must say which
+   * process it describes.
+   *
+   * Falsifiable: with the old label restored, the assertions below fail.
+   */
+  it('says the values are the plugin process, not the child, and that empty is normal', async () => {
+    const { runCommand } = await import('../src/runner.js')
+    const { mkdirSync, mkdtempSync, writeFileSync, rmSync } = require('node:fs')
+    const { tmpdir } = require('node:os')
+    const { join } = require('node:path')
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-runner-envlabel-'))
+    mkdirSync(`${dir}/install`, { recursive: true })
+    writeFileSync(`${dir}/install/setup.bash`, 'true\n')
+    const src = `${dir}/install/setup.bash`
+    try {
+      const bad = await runCommand('bash', ['-lc', 'exit 4'], { rosSetup: `source ${src} && ` })
+      expect(bad.ok).toBe(false)
+      expect(bad.error).toContain('插件进程环境')
+      expect(bad.error).toContain('不是子进程')
+      expect(bad.error).toContain('为空属正常')
+      // The old label claimed something the value cannot support.
+      expect(bad.error).not.toContain('宿主环境：')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('setupSourcePaths', () => {
   // A chain can name several workspaces; callers that need the workspaces
   // behind the prefix (e.g. the vision doctor's install roots) must see ALL of
