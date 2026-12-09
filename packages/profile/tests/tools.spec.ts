@@ -262,3 +262,49 @@ describe('tool inventory', () => {
     expect(names).toHaveLength(4)
   })
 })
+
+/**
+ * The approval prompt must name the profile file that will be WRITTEN.
+ *
+ * `robot_register` accepts `dir`, which overrides `DEFAULT_DIR` inside
+ * robot_profile.py (`--dir` → `DEFAULT_DIR = args.dir`). The prompt used to say
+ * `~/.dsh-ros2/robots/<name>.yaml` unconditionally, so `dir=/tmp/elsewhere`
+ * asked the operator to approve a path the tool was not going to write.
+ * Falsifiable: restore the constant sentence and this fails.
+ */
+describe('robot_register approval names the profile path that will be written', () => {
+  function captureDenial() {
+    const reasons: string[] = []
+    const approval = async (req: unknown) => {
+      reasons.push(String((req as { reason?: string }).reason ?? ''))
+      return 'denied'
+    }
+    return { reasons, approval }
+  }
+
+  function toolWithApproval(approval: (req: unknown) => Promise<string>) {
+    const run = makeRun(() => ({ stdout: JSON.stringify({ ok: true }) }))
+    const t = createRos2Tools({ run, approval }).find((x) => x.name === 'robot_register')
+    if (!t) throw new Error('robot_register not registered')
+    return t
+  }
+
+  it('names an overridden --dir destination instead of the home default', async () => {
+    const { reasons, approval } = captureDenial()
+    const out = (await toolWithApproval(approval).execute(
+      { name: 'demo', dir: '/tmp/r35-profiles/' },
+      execStub,
+    )) as ToolResult
+    expect(out.error?.code).toBe('APPROVAL_DENIED')
+    expect(reasons[0]).toContain('/tmp/r35-profiles/demo.yaml')
+    expect(reasons[0]).not.toContain('~/.dsh-ros2/robots/demo.yaml')
+    expect(reasons[0]).toContain('不是默认档案目录')
+  })
+
+  it('names the default destination when no --dir is given', async () => {
+    const { reasons, approval } = captureDenial()
+    await toolWithApproval(approval).execute({ name: 'demo' }, execStub)
+    expect(reasons[0]).toContain('~/.dsh-ros2/robots/demo.yaml')
+    expect(reasons[0]).not.toContain('不是默认档案目录')
+  })
+})
