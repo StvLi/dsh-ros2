@@ -294,212 +294,54 @@ dsh-phoenix 已在 web profile 安装并生效：
 | **jobs 通道只补了字符判据，体积没有**（第三十轮 F4） | `readOutput()` 剥掉控制/方向字符并附 `ingress:` 说明，但**体积仍是 `outputLimitBytes`（8 MiB）**——构建日志本来就长，且 harness 有自己的 spill 上限。 | 有意。若哪天要做体积收口，得先在 harness 侧确认 spill 的判据，否则会在"我们能看见的最后一个位置"制造假边界。 |
 | **`envNote` 在任务 / 启动探针上下文里仍然丢失**（第三十轮 F3 的边界） | 新通道是 `AsyncLocalStorage` 的"工具调用上下文"；`spawnJob` 的 job 与启动探针不在其中，那里的说明照旧无处可去。 | 有意（不给 job 通道再造一个诊断面）。真要做，应在 jobs 通道上单独设计，而不是复用工具结果的 warnings。 |
 | **验收判据在受限 bash 沙箱里可能根本执行不了**（第三十轮新增，**第三十三轮补充一条反例**） | 本会话的 bash 跑在 `bwrap --unshare-pid --tmpfs /tmp` 下（`/` 只读、`/tmp` 私有）⇒ 宿主 PID 与宿主 `/tmp` 都不可见，§34.11 的 F2/F3 两条（`chmod` + `ls -ld`）**无法在活进程复测**。**但"读不到"并不总是沙箱的结论**：第三十二轮写"journalctl 返回空"，第三十三轮在**同一个沙箱**里读到了完整 journal（§38.3.1 的六行就是它给的），`/run/user/1000/bus` 也能连。 | 写"实测"前先判一次**本会话能不能测**；不可测就写明边界。反过来也成立：**判"不能测"同样要给证据**（一条空输出不等于"沙箱禁止"）。 |
+| **审批提示与执行内容可能不是同一件事**（第三十五轮修掉四处，**结构仍在**） | `requestApproval(…, reason)` 的提示是**手写散文**，执行用**另一组变量**，中间没有机制保证一致；`ingress` 判据只盖工具结果，**不盖审批提示**（它在 approval 服务里进 UI 与会话日志）。第三十五轮实测四处不一致并全部改成"从执行值生成"（`ros2_install` 的 installer、`ros2_topic_pub` 的消息体、`ros2_bag_record` 的 cwd、`robot_register` 的 `--dir`）。 | **新增审批点时，提示必须由执行值拼出来**，用户可控字符串要过 `boundToolData`；写成常量就是在赌下一轮它还准。`ros2_launch` 的 `cwd` 是**已知的一处未收**（§40.12 第 3 条）。 |
+| **`engines` 与 `@types/node` 声明值必须同句**（第三十五轮，机制已对齐） | 规则 C 写"声明值 = `engines` 下界"，但 `dependabot.yml` 的 `ignore` 只挡 major，于是声明的类型下界每周被 patch 抬高一格（实测 #119，无 advisory 支撑）。第三十五轮把 `ignore` 收紧到 major+minor+patch，并改正策略文档里"允许 22.x 内 patch/minor"那句自相矛盾的话。 | 若下一轮又看到 `@types/node` 的版本 PR，说明 #122 没生效（可证伪）。`engines` 动时**手工**改那一行。 |
+| **本地 vitest 5.0.5 vs 锁文件 5.1.2**（第三十五轮更新，原 5.1.0） | 本机 `node_modules` 是旧 pnpm 配置留下的 5.0.5；沙箱里 `pnpm install` 直接 `ERR_SQLITE_ERROR unable to open database file`（进不了 store 的 sqlite）⇒ 无法把本地对齐到锁文件。`#120` 把锁文件推到 5.1.2 之后，漂移**变大**了一格。 | 继续用 `--config.verify-deps-before-run=false` 跑本地脚本，并如实标注"本地版本 ≠ 锁文件"；干净 checkout / CI 上没有这个问题。 |
+| **活进程与磁盘的差只能靠 `contentDrifted` 读**（第三十五轮复核） | 第三十四轮说的"重启通道断"仍然成立：本会话 `systemctl --user` 连不上总线、`busctl --user` 可以。**2026-12-09 有两次外部重启**（20:05:15 / 20:09:59，`generation` 仍是 40 ⇒ 不是 phoenix 干的），于是第三十四轮的修复被验收；而本轮自己的三处修复 build 于 20:21，**没有**进那一代。 | 任何"已落地"结论必须以 `ros2_env_check` 的 `contentDrifted: false` **加**行为指纹为前置；`busctl --user call … RestartUnit ss dsh-web.service replace` 是唯一已证明可派发的通道。 |
 | 审计 JSONL（§18） | 仍**未做**（`docs/safety.md` §4 仍如实写着"本版未做"） | 晚批独立项，不影响边界 |
 
 ---
 
 ## 6. 下次维护建议动作
 
-0. **第三十三轮的结论改变了"落地"这件事的含义**（先读，再动手）：
-   **自更新循环的最后一步从 2026-11-10 04:20:20 起就没有成功过**（§38.3），本轮自己这一发（gen 39）
-   在 04:26:02 也是 `exit=1`（§38.7 逐字）。
-   所以下一轮**第一件事不是写代码**，而是读一行：
+> 本节每轮整段重写（历史建议留在各轮的 §<轮次> 里，不在这里堆）。
+> **2026-12-09（第三十五轮）版本：**
 
-   ```text
-   journalctl --user -u dsh-web --since "-6h" | grep -E "restart cmd exit|loaded \(graceful"
+0. **第一件事是读状态，不是写代码**（第三十五轮把这条改成三条读数）：
+
+   ```bash
+   journalctl --user -u dsh-web --no-pager | tail -20        # 进程换过没有、是谁换的
+   cat ~/tmp/dsh-phoenix-state.json | head -4                # generation / lifecycleState
+   # 然后（必须是我这个会话的第一个 ros2 调用）：
+   #   ros2_env_check → 6/6 contentDrifted: false 才能说"第三十五轮的修复已在活进程里"
    ```
 
-   - 出现 `restart cmd exit=1` ⇒ 循环仍然坏着：**先做 §38.3.4 的运维动作**（一次性 `busctl … RestartUnit`
-     或给 `dsh-web.service` 加 `DSH_PHOENIX_RESTART_CMD` drop-in），否则本轮任何"已落地"都是假的；
-   - 出现新的 `loaded (graceful …)` + 新 PID ⇒ 按 §38.10 第 2 条逐条复测；**验收通过之前不要写"已生效"**。
-1. **§38.10 六条未闭环观测**：gen-39 已实测 `exit=1`（38.7）· `contentDrifted` 归零 + §37.9 四条判据（一条都没在活进程
-   见过）· #111 的 `ros2_gui_start` 行为验收 · phoenix 工具面 `reason` = `[object Object]` ·
-   第三十轮 §35.11 第 4/5 条（仍被重启阻塞）· 本地 vitest 5.0.5 与锁文件 5.1.0 的不一致。
-2. **"分支已推送"不等于"被验证过"**（§38.2.1）：`ci.yml` 只听 `push→main` 与 `pull_request`，所以
-   纯分支推送的 `check-runs` 是**空**——空和全绿在输出上都不刺眼。每次推分支后要么建 PR，要么明确写"没有 CI"。
-3. **每轮固定做一次"通道清单"**（第三十轮的问法，本轮仍然有产出）：把每一类能进模型上下文的字节列出来，
-   逐条问"它过没过入口判据、过的是哪一半（大小 / 字符）"。本轮的新增项：**GUI 子进程的环境表**（§38.4）
-   ——它是"从子进程回到宿主进程、再进另一个子进程"的一条新通路。
-0. **第三十一轮登记 gen-38**：本轮把「后台子进程」整条通道接回 run seam（`packages/common/lib/{runner,toolkit}.js`
-   + `core/profile/safety` 的五个 spawn 点），请求已于 **2026-11-12 15:14:00** 发出，journal 逐字为
-   `[dsh-phoenix] restart requested (gen 37): round 31: make the background-job seam (setup chain + judged env
-   + honest job status) live (gen-38)`；phoenix 按 idle-aware 策略在空闲边界执行。
-   **下一轮开工按 §36.10 的六条判据逐条复测**——最关键的是第 3/4 条：后台任务结果里出现 **`pid`**，
-   且 `robot_safety_start` 若失败，`outputTail` 是 **`Package 'dsh_ros2_safety' not found`**
-   （本轮修复的指纹；修复前是 `ros2: command not found`）。
-   **顺序警告**：先读 `ros2_env_check` 记录干净基线，**然后再** `pnpm build`——本轮就是反过来做的，
-   把第 30 轮 §35.11 的第 2/3 条判据自己弄丢了（§36.3、§36.12）。
-1. **第三十轮登记 gen-37**（已于 2026-11-12 14:59:31 宿主重启时顺带落地，见 §36.3 判据 1）：
-   第 30 轮三个修复都落在活进程的必经之路（`toolkit.js` / `runner.js` / `bundles.js`），
-   请求已于 2026-11-10 04:16:02 发出，journal 逐字为
-   `[dsh-phoenix] restart requested (gen 35): round 30: make the shared-lib fingerprint, the L1 finalizer
-   + env-note channel and the job-output character rule live (gen-37)`。
-   **其判据 2/3（干净基线 / 追加字节）本轮未测成、判据 4/5 未在活进程复测**，仍待闭环（§36.13 第 2/3 条）。
-   注意 `ROS_LOG_DIR`/`envNote` 那两条在 **PID/`tmpfs` 隔离的 bash 沙箱里测不到**（§35.3），
-   要换一条能触达宿主 `/tmp` 的路径，或明确写"未复测"。
-1. **每轮固定做一次"通道清单"**（第三十轮把"执行面 × 审批面"换成的新问法，产出 4/4 命中）：
-   把**每一类能进模型上下文的字节**列出来——① 工具结果（工厂终局）② **后台任务输出**（第三十轮补上字符判据）
-   ③ 告警/warnings ④ error.code / error.message ⑤ 技能与工具描述 ⑥ 启动探针日志——逐条问
-   "它过没过入口判据、过的是哪一半（大小 / 字符）"。**下一轮现成的追问**：⑥ 启动探针的
-   `formatBundleStartupReport()` 输出走的是 logger，不进模型，但**若将来并入工具结果**，它带的是
-   bundle 名与版本（外部可控性低）；⑤ 技能描述来自 bundle 源码（可审计但从未被判据扫过）。
-2. 若需重载运行时变更：走 §4 的 dsh-phoenix 优雅重启循环，而非手动 `systemctl restart`。
-   （**gen-35 已于 2026-11-05 10:10:41 落地**：journal 逐字为 `[dsh-phoenix] restart requested (gen 33)` →
-   `10:10:30 agent idle; executing deferred restart` → `10:10:41 [dsh-phoenix] loaded`，新 PID **35696**，
-   第二十九轮开工逐字确认，见 §34.2.1。**第二十九轮登记 gen-36**：本轮两处修复都落在
-   `packages/common/lib/{toolkit,runner}.js`——入口闭点（每个工具结果都要过）与 `ROS_LOG_DIR` 判据
-   （每条命令都要过）**都是活进程的必经之路** ⇒ 必须重载才生效。请求已发出，journal 逐字为
-   `[dsh-phoenix] restart requested (gen 34): round 29: make the ingress-error + log-dir re-judge fixes live (gen-36)`；
-   **落地情况由下一轮按 §34.11 的验收清单逐条复测**。同样注意 `ros2_env_check` 的 `stale` **看不到**这件事。）
-   （**gen-34 已于 2026-11-05 09:51:41 落地**（宿主重启），第二十八轮开工逐字确认，见 §33.3.1。
-   **第二十八轮登记 gen-35**：本轮改的 `packages/common/lib/{toolkit,runner,runtime-dir,index}.js`
-   是**六个 bundle 的必经之路**（入口预算/字符判据/ROS_LOG_DIR 判定都在里面），而活进程的
-   `node_modules/dsh-ros2-*` 是指向本仓库的符号链接 ⇒ 必须重载才生效。注意
-   `ros2_env_check` 的 `stale` **看不到**这件事（它只比版本号，见 §5），判据要按 §33.11 的验收清单走。）
-   （第二十四轮的 **gen-31 已于 2026-10-28 04:16:04 落地**，本轮开工逐字确认，见 §30.3；
-   **gen-29 / gen-30 / gen-31 均已落地**，无在途重启。）
-   （第二十五轮登记 **gen-32**，原因是 `packages/{common,core,vision,moveit}/lib/` 都变了：
-   私有运行目录 + 截图/取帧路径门 + 轨迹输入门。这是**真正的运行时行为变更**，只有重载后才会在
-   跑着的 dsh 里生效。）
-   （第二十三轮的 gen-30 已于 2026-10-27 22:45:26 落地，本轮开工逐字确认，见 §29.3；
-   第二十三轮登记 **gen-30**，原因是 `packages/common/lib/runner.js` 变了：ROS 日志兜底目录从
-   `/tmp/ros-log-<uid>` 改为 `mkdtemp` 的 `0700` 私有目录 + 退出清理。重载后应能从
-   `ROS_LOG_DIR` 观察到 `/tmp/ros-log-<随机后缀>`。）
-   （第二十二轮登记 gen-29 的原因同样是**真正的运行时变更**：`packages/core/lib/*.js` 与
-   `packages/vision/lib/*.js` 都变了——新审批门与图片内容校只有在重载后才会在跑着的 dsh 里生效。）
-3. 全量用例基数：**502 例（501 过 + 1 pty-skip）**。pty 可用机器（如 CI）上 502/502。
-   （第三十轮 **479 → 502**：+6 来自接手的 #102，+5 `bundles.spec.ts`（共享库指纹），
-   +9 `env-notes.spec.ts`，+3 `job-output.spec.ts`；common **156 → 179**。）
-   （第二十九轮 **470 → 479**：common **147 → 156**，即 `finalize.spec.ts` 6 例 + `ros-log-dir-rerun.spec.ts` 3 例。）
-   Python 自检另 **101 项**（`robot_profile` 38 / `private_paths` 16 / `zero_pose` 21 /
-   `image_snapshot` 7 / **`vlm_node` 19（第二十八轮新增，离线：stub ROS + 回环捕获服务器，
-   已接进 vision 的 `test` 脚本）**）＋ sidecar **19 场景**。
-3. 远端分支卫生：第二十轮把 16 → 1；第二十一/二十二轮**合入即删**保持 `origin` 只有 `main`。
-   第二十九轮两个 PR 均 `--delete-branch` 合入，实测 `git ls-remote --heads origin` 仍**只有 `main`**。
-4. 保持“提交前 typecheck+test+build 全绿 + 行为变更补测试 + push 后 CI 绿”的验收线。
-   **注意 PR 上的 CI 只有 5 个 check**（`CodeQL` + `analyze (javascript-typescript|python)` + `check (22|24)`）：
-   `audit.yml` 的触发条件是 `push: branches: [main]` / `schedule` / `dispatch`，**不跑 PR**。
-   所以 PR 绿**不包含**供应链审计——它是本地 `pnpm run audit` 那一格（已把权威 registry 钉进脚本）。
-5. **凡文档里出现"已知限制 / 静默 / 无输出"这类词，都当作"待复现的假设"**（第十九轮教训的正面用法）。
-6. **每轮固定做一次"执行面 × 审批面"对照**（§27.4.1 的 A/B 两张表）：把"能执行 / 能写 / 能把数据送出去"的
-   接口列出来，逐个问**"它凭什么不需要审批"**。这条已经**连续五轮**是唯一产出真实缺陷的动作
-   （第二十一轮 = GUI 输入注入；第二十二轮 = `ros2_workspace use` + VLM 上传面；
-   第二十三轮 = ROS 日志兜底目录；第二十四轮 = VLM 上传面的**体积**）——
-   而三层扫描器在这五轮里要么全绿、要么一条相关提示都没有。**不要把它当成"没有告警时的备选动作"。**
-   （第二十五轮的新问题就来自这张表里已登记三轮的"未加审批的相邻写面"——**登记过的遗留项就是下一轮的
-   入口**；同轮还把它**兄弟形状**（固定 `$TMPDIR` 运行目录）一起量了。）
-   （第二十六轮第六次连做：把问题换成**「这个路径凭什么是我的？」**——一次问出**档案权限**
-   （运动校验与安全监视共同信任的参照）、**zero-pose 的固定 `/tmp` 写后即执行**、
-   **PTY 目录判据与 TS 不一致**三处；而同一轮里上一轮给的三个候选**两条命中、一条是负结果**。
-   **问「这个目录是不是我的」时，必须把同一父目录下的兄弟一起看**——`~/.dsh-ros2` 是 0700
-   只因为 `secrets.ts` chmod 了它，`robots/` 从来没人看过。）
-   （第二十七轮第七次：把问题换成**「这条通路的对端是谁？」** ⇒ state 数据平面的对端身份、
-   `image_snapshot` 的 CLI 写面与读侧回退、`state.tcp` 那条从不可用的文档选项。
-   **第二十八轮第八次连做，但换的是"面"而不是"问句"**：前七次全在**出口面**，第八次问
-   **「进模型的那份字节，谁看过它？」**——一次问出"上限取决于解析器"的入口缺口（4 MiB 实测）；
-   顺手把**配置面**也量了（文档建议的 `rosLogDir` 正是代码刻意避开的形状，部署实测 0775）。
-   **教训：当同一张表连问七轮只剩边角料时，换"面"比换"问句"产出更高。**）
-   （第二十七轮第七次连做，**再换一个问句：「这条通路**对端**是谁？」**——一次问出
-   **本地 IPC 的对端身份**（可预测路径 + 零校验 ⇒ 假 sidecar 冒充数据平面，实测把一个
-   `obstacle_front=false` 喂进模型）、`image_snapshot.py` 的 CLI 写面、`capture_scene()` 的
-   读侧回退、以及一个**文档写了却从未能用**的 `tcp: true`。写、读之外还有第三个面：
-   **谁在对面**——审计时把每条 IPC / 套接字 / 回调都问一遍「我凭什么相信对面」。）
-7. **"by design"必须把被问的问题一起抄下来**（§27.6 第 2 条）：`js/file-access-to-http` 的既存理由
-   "读图就是功能"对**读**成立、对**路径是否该无限**不成立，于是三个轮次都没人再问。
-8. **CodeQL 报"新告警"先分三类**再下结论——真新问题 / 被新代码触发的误报 / 行号漂移（§27.4.4）。
-   另：**自己写的测试 fixture 也算扫描面**，别留字面量 PEM 头之类的永久噪声。
-9. **被文档承认"晚批/未做"的事，要定期问一句"这个版本过去了吗"**（第二十一轮的教训，仍有效）：
-   GUI 白名单曾被 `docs/safety-todo.md` 记为"0.15+"晚批，而 `v0.15.0` 早已发过——
-   "晚批"这个词会让一条真实的 RCE-相邻缺口**看起来已被处理**。本轮 §5 新增的
-   "`sessionRosSetup` 是进程级"与既有的"未加审批的相邻写面"两条，**同样要在后续轮次里被追问"过期了吗"**。
+   出现 `contentDrifted: true` ⇒ 磁盘新、内存旧，**先重启再谈落地**；
+   已证明可派发的重启通道只有一条（`systemctl --user` 在本会话连不上总线）：
 
-10. **告警会"因为重构"而消失，不等于问题消失**（第二十四轮）：把 `readFile` 换成有界
-    `createReadStream` 之后，那 2 条 `js/file-access-to-http` 被标记为 `fixed`，而**外发路径一字未改**
-    ——扫描器只是不再跟踪这条数据流。所以 **CodeQL 计数下降要先问"是哪一类下降"**：
-    ① 真的不成立了；② 代码形状变了、查询不再建模；③ 行号漂移。本轮那 2 条属于 ②，
-    已在 §5 登记，**后续不得当作"已修"引用**。
+   ```bash
+   busctl --user call org.freedesktop.systemd1 /org/freedesktop/systemd1 \
+     org.freedesktop.systemd1.Manager RestartUnit ss dsh-web.service replace
+   ```
 
-11. **「拒绝」只有发生在**父进程**里才算拒绝**（第二十六轮代价：CI 红）：被 daemon 化的子进程把
-    stdout/stderr 交给 `/dev/null`，于是同一份代码在「能分配 pty 的机器」上变成**退出 0 的幻影会话**，
-    在「不能分配 pty 的机器」上变成诚实的退出 3。**本地全绿的测试完全可能是在验证另一条路径**——
-    `pty_probe`（第十九轮）已经教过这一课，第二十六轮是同一个教训换了主体。凡「fork/daemon 之前
-    必须成立的前提」，判据一律放父进程，并**断言 stdout 里不出现成功措辞**。
-
-12. **位置类判据按「同一个父目录下的所有兄弟」列清单**（第二十六轮）：不要按「我记得的那几个路径」
-    列。反例就是本轮——`robots/` 修了，`zero-pose.yaml` 是顺手一起修的，`safety-events` 是**写完
-    记录才想起来**的。
-
-13. **清理逻辑里出现 `dirname(被测路径)` 就是一次「相信被测对象」**（第二十六轮的事故）：
-    撤门实测时被测代码返回 `/tmp/zero_pose_joints.py`，而我的清理 `rmtree` 了它的父目录 = `/tmp`，
-    删掉了 X11 套接字等用户级条目。**测试清理只能从「自己造出来的东西」出发**（`mkdtemp` 的返回值
-    或可验证前缀）。
-
-14. **`lib/` mtime 陷阱**（第二十六轮）：判断「进程是否旧」要**先看本轮有没有 `src/` 变更**，再看
-    mtime。构建会把 `lib/` 的 mtime 推到「比进程新」，那只说明你构建过；本轮三个修复全在 Python
-    helper 里（按路径读盘、不需重载），活进程用 `robot_load` 的新告警直接验证了「已生效」。
-
-15. **「写侧有门」不等于「读侧有门」**（第二十七轮）：同一轮里两处缺口是镜像形状——
-    `image_snapshot.py` 的**写**路径（默认目录、权限、符号链接）和 `capture_scene()` 的**读**回退
-    （`glob` 取「共享目录里最新的文件」）。凡出现「这个文件是谁写的」，都要顺带问「**读回来时
-    凭什么相信它还是那份**」。判据可以是同一套（`private_paths` / `local-socket`），但**两侧都要有**。
-
-16. **文档/类型里写着、却从未被真实调用过的选项，要跑一次**（第二十七轮代价：`state.tcp` 的
-    `"host:port"` 形态从第一版起就是 `NaN`）。做法很便宜：把 schema 的每个键 `grep` 一次消费点，
-    再对每个「看起来能用」的形态真跑一遍。本轮六个包的 config 键全部过了一遍，只有这一处是死的。
-
-17. **判据的落点决定它有没有用**（第二十六轮「父进程 vs 子进程」的推广）：同一份判据写在
-    **工具层**只保护工具调用者，写在 **CLI/helper** 才保护「直接跑」的人；写在 **`connect` 之后**
-    等于没写。加判据时先问「谁会**不经过**这条路径到达这个坐标」。
-
-18. **「已知限制」里的每一句都可能是过期的事实，而不是过期的判断**（第二十七轮）：第二十六轮
-    写「那个文件里正是 `safety` 段」——在本机它**根本没有 `safety` 段**（`urdf` 还指向已删除的
-    `/tmp` 文件、`tf_root` 为空）。代码读对了，**事实没量**。所以每条「已知限制」要写清它是
-    「代码会写成什么」还是「这台机器上是什么」，后者每次复核都要重新 `stat` / 重新读一遍。
-
-19. **闭点要问"它闭的是哪一半"**（第二十九轮，F1）：第二十八轮把入口判据接在"成功结果的唯一出口"，
-    于是 `error.message` 从同一扇门的**另一半**原样通过（16 MiB 上限、零字符判据）。这不是疏漏，
-    是把"我接在成功路径上"说成了"我接在出口上"。**写"一个闭点"时必须列出它没覆盖的分支**
-    （成功 / 失败 / 拒绝 / 安全拦截），并让判据落在**工厂**而不是"记得调用它的每个工具"上。
-    本轮的做法：`defineRos2Tool` 包住 `execute`，于是新工具**结构上**无法绕过。
-
-20. **memo 化一个"判据"时，要连"它判的是什么对象"一起记**（第二十九轮，F2）：
-    `judgedLogDirs` 只记了**结论**，于是判据只跑一次，之后换符号链接/放宽权限都不再复查——
-    而 note 还在复述第一次的"已收紧"。**缓存结论 = 假设对象不会变**；安全相关的判据必须缓存
-    **对象的身份**（`dev:ino:mode:kind`）并在身份变化时重判。同一条也适用于"配置文件读一次就缓存"。
-
-21. **一条 note 描述的是"一次事件"，不是"当前状态"**（第二十九轮）：`已收紧` 是**过去式的事件**，
-    被 memo 反复返回后读起来像现在时。凡是要"每次都能看到"的信息，措辞必须与状态同步；
-    凡是一次性事件，就只报一次并让状态自证（`ls -ld` 能证明的事，不必echo 第二遍）。
-
-22. **"本地绿、CI 红"第七次，第七次都是环境差异**（第二十九轮，F3）：拒绝分支只在
-    **需要 fallback** 时才会改写环境变量；本机 `~/.ros/log` 不可写（于是有 fallback），
-    CI 可写（于是没有 fallback）⇒ 本机绿、CI 红，而红的那一侧才是**普通主机**的真实形态。
-    所以：**测试要断言与环境无关的不变量**（"被拒绝的路径不能出现在子进程环境里"），
-    而不是断言某一条分支的实现细节（"这是不是 fallback 目录"）。凡是 `if (fallback)` 后面跟着
-    赋值的地方，都要问"fallback 为 undefined 时，上一份值还在吗"。
-
-23. **用"编译产物 + 直接调用 vs 经工厂"做修前/修后对照**（第二十九轮的方法学，值得复用）：
-    要证明"旧行为有多糟"不必回到旧 commit——把同一个 payload **直接喂给 helper**（旧调用形态）
-    与**经 `defineRos2Tool` 走真实路径**（新调用形态）分别量一次，同一份 `lib/`、同一次构建，
-    差异只来自封装。`_maint/r29/measure-error-channel.mjs` 即此法（896,016 → 8,219 字节）。
-
-24. **判据的个数不等于入口的个数——要数入口**（第三十一轮，第九次「执行面 × 审批面」的问句）：
-    `runCommand` 上有两条环境判据，看起来"环境是收口的"；但插件有**三条**产生子进程的路
-    （`runCommand` / `spawnJob` / `GuiManager.start`），判据只挂在一条上 ⇒ 五个后台 spawn 点与一个
-    GUI spawn 点全部绕过。**做法：把"产生 X 的函数"列表一遍（写、执行、spawn、上传、日志、入口字节），
-    再问"每条路都过了同一套判据吗"，最后让**裸原语不再被导出**（结构上不可能忘）。
-
-25. **凡是"启动了什么"的工具，都要有一条断言它真的存在**（第三十一轮，代价见 §36.5）：
-    CI 5/5、506 例全绿、审计三档干净，而**后台 launch 从来没跑起来过**——因为所有相关测试都用
-    mock 的 jobs 注册表，它**连工厂都不调用**（`run()` 从未执行）。三条便宜的断言能补上：
-    ① `pid` 必须出现；② 结果里必须带 `settleJobStart()` 的结论（`started/failed/exited`）；
-    ③ 失败时 `outputTail` 必须能解释原因。**mock 掉"启动"就等于 mock 掉被判定的那件事本身。**
-
-26. **"包一层"要连信号一起想**（第三十一轮）：为了走 setup 链，后台命令变成 `bash -lc "source … && …"`；
-    若不加 `exec`，`cancel()` 的 SIGTERM 打在包装 shell 上，真正的 ROS 节点被留在后台——
-    "停止"于是变成另一句假话。**每次新增一层包装，都要问"信号/退出码/取消还到得了底层吗"。**
-
----
+1. **闭环第三十五轮的活进程验收**（§40.12 第 1 条的四个行为指纹）：`ros2_install` 自定义 installer 的提示、
+   `ros2_topic_pub` 的消息体、`robot_register dir=` 的目录、失败命令里的 `[env] 插件进程环境`。
+   **在这四条测到之前，§40 里的"已修"只算"已进 main"。**
+2. **§39.12 剩下的两条要主动申请审批**，不要再绕：`robot_safety_start` 的失败措辞
+   （判据仍是 `Package 'dsh_ros2_safety' not found`）与**后台任务结果里的 `pid`**。
+   两条都需要一次真审批 + 一个真后台任务；绕开它们就是让这两条再躺一轮。
+3. **`ros2_launch` 的 `cwd` 是本轮有意留下的不一致**（§40.12 第 3 条）：按 `ros2_bag_record` 的写法加
+   `（cwd: …）` 即可，或明确写成"有意不收"。
+4. **依赖面**：`@types/node` 的版本 PR 已被 `ignore` 全挡（#122）。下一轮若**又**看到它，
+   先读 `.github/dependabot.yml` 而不是直接合——那说明 `ignore` 没生效。
+5. **检查"没有回执的待办"**（第三十四轮的教训，本轮已闭环并在 §40.6.1 记账）：
+   `git for-each-ref --format='%(refname:short)|%(upstream:track)' refs/heads` 里凡是 `[gone]` 或空 upstream
+   的，按 `git diff main <b> -- <file>` **逐文件**核完再删；`git branch -a` 里的 `[gone]` 行**不是**远端分支。
+6. **通道清单照做一次，但换个问法**：第三十五轮问的是"人看到的那句话和代码做的事是不是同一件事"。
+   还没被这样问过的面：**工具描述（`description`）与真实行为**、**skill 文本与真实工具集**、
+   **`docs/safety.md` 的承诺与 `safety` 包的实际判定**。任选其一，带上实测。
+7. **不要用 `node probe` 冒充活进程**：GUI 渲染（沙箱无 GLX）、审批（需要人）、后台任务（需要审批）
+   这三类只能在实际装置里验收；探针只能证明它自己那一半。
 
 ## 7. 本次维护记录（时间线）
 
@@ -9605,3 +9447,325 @@ journalctl --user -u dsh-web --since "-12h" | grep -E "restart cmd exit|loaded \
 7. **本地 vitest 与锁文件不一致**（5.0.5 vs 5.1.0）：沙箱进不了 pnpm store，仍无解，继续如实标注。
 8. **agent 的 bash 沙箱没有可用 GLX**（39.5.4 的 `BadValue`）：GUI 渲染这半条只能用**活进程**验收，
    别再用 `node probe` 冒充。
+
+---
+
+## 40. 第三十五轮维护（2026-12-09 20:11 CST / UTC 2026-12-09 12:11 · 第三十五轮：**0 open issue / 2 open PR（都是 Dependabot）** → 按 step 2 逐条判定（一处**拒绝**、一处合入）→ step 5 安全扫描全不变；本轮唯一的新问句是**「审批提示里写的那个目的地，和真正执行的那个目的地，是同一个吗？」**——四处不对同一个，全部修掉；附带把第三十四轮遗留的 6 条里的 4 条真正闭环。PR **#121/#122/#123** 合入、**#120** 合入、**#119** 按规则 C 关闭，用例 **544 → 552**）
+
+### 40.1 起点与收工状态
+
+| 项 | 起点 | 收工 |
+| --- | --- | --- |
+| open issue | **0**（`gh issue list --state open` 为空；`has_issues: true` 已核对） | **0** |
+| open PR | **2**：#119 `@types/node` 22.20.5→22.20.7（DEV）、#120 `vitest` 5.1.0→5.1.2（DEV） | **0** |
+| 本地分支 | 4：`main`、`local-maintain-log`、`fix/private-write-surfaces`、`feat/ros2-toolchain-prompt-guidance`（后两条 `%(upstream:track)` = **`[gone]`**） | **2**：`main`、`local-maintain-log`（**故意本地**，第二十轮记过） |
+| 远端分支 | 4：`main` + 3 条 dependabot（其中 `vitest-5.1.0` 是**早已合入的陈旧残留**） | **1**：`main` |
+| 工作树 | **干净**，`main = 61f56ac` | **干净**，`main = 41c5b4f` |
+| `gh` 认证 | `StvLi` 活跃，`repo`/`workflow` 齐，`api.github.com` 可达 | 同（本轮所有 PR 操作都带 `GH_TOKEN=$(gh auth token)`） |
+| 活进程 | PID **371182**，`[dsh-phoenix] loaded` 于 **20:10:02** | 同一进程（本轮 `build` 之后 `contentDrifted` 6/6 **true**，见 40.8） |
+| CodeQL open / Dependabot open | **0 / 0**（本轮 token 正常，**读得到**，不是"读不到"） | **0 / 0** |
+| vitest 用例 | **544** passed + 1 pty-skip | **552** passed + 1 pty-skip |
+
+> **第 1 条的判断口径**：issue 为 0，但**两个 Dependabot PR 是"没人管的待办"**——它们不会自己消失。
+> 第三十四轮的教训（"有没有未处理的工作不能只看 issue 和 PR"，§39.11）在 PPT 上反过来用一次：
+> **PR 面板要读，但读到的每一条都要落到"合 / 拒 / 为什么"**，否则下一轮它们还在，而这一轮等于没说。
+
+### 40.2 §39.12 的八条：四条真闭环，两条要审批，两条是环境
+
+| §39.12 条目 | 本轮实测 | 判定 |
+| --- | --- | --- |
+| 1. gen-40（11-22 01:01 硬期限）的结局 | **观测窗口已经没了**：`journalctl --user --list-boots` 只有 **一条 boot**，FIRST ENTRY = **2026-12-05 22:58:41**；`-u dsh-web` 全量输出**只有 12 行**（见 40.3）。11-22 的记录已被 vacuum ⇒ **不得写成 0，也不得写成"仍失败"** | ⛔ **不可观测**（如实登记） |
+| 2. #113/#114 是否进了活进程 | **两条行为指纹都在活进程里测到了**（见 40.4）。`ros2_gui_start {args:"--help"}` → `ok:false / START_FAILED`；`motion_validate robot=r35missing` → `PROFILE_UNREADABLE` | ✅ **闭环** |
+| 3. `robot_safety_start` 的措辞（`Package 'dsh_ros2_safety' not found`） | 仍需**一次真的审批 + 真的 ROS 图**；本轮没有起监视器 | ⏳ 不变 |
+| 4. 后台任务结果里的 `pid` | 所有能起后台任务的工具都在审批门后（`ros2_launch`/`ros2_run`/`colcon`/`safety_start`），本轮同样没有跑 | ⏳ 不变 |
+| 5. F3 的判据（`[env] 宿主环境：…` 恒为空） | **修掉**：那两行读的是**插件进程**的 env，而 setup 链只在子进程里生效 ⇒ 空是**正常**，真正错的是**标签**。PR **#123** 改标签并自带可证伪用例 | ✅ **闭环** |
+| 6. 两条 `[gone]` 本地分支 | **逐文件核完，内容都在 `main`**（证据见 40.6），已删；顺手删掉远端那条陈旧 dependabot 分支 | ✅ **闭环** |
+| 7. 本地 vitest 与锁文件不一致 | **更糟了一点**：#120 合入后锁文件是 **5.1.2**，本机 `node_modules` 仍是 **5.0.5**（沙箱进不了 pnpm store，`ERR_SQLITE_ERROR unable to open database file`） | ⏳ 不变（并记录扩大） |
+| 8. 沙箱没有可用 GLX | 不变（GUI 渲染只能用活进程验收） | ⏳ 不变 |
+
+### 40.3 那个 20:10:02 的进程是谁换的：**两次外部重启**，generation 仍是 40
+
+`journalctl --user -u dsh-web` 的**全部** 12 行里，有两次 stop/start，**没有任何** `restart requested` / `restart cmd exit` / `HARD defer` 行：
+
+```text
+Dec 09 20:05:11  Stopping dsh-web.service …
+Dec 09 20:05:15  Stopped dsh-web.service: Consumed 2d 1h 31min 5.743s CPU time, 2.9G memory peak.
+Dec 09 20:05:15  Started dsh-web.service …
+Dec 09 20:05:18  dsh[360321]: [dsh-phoenix] loaded (graceful restart + client reconnect + lifecycle)
+Dec 09 20:09:58  Stopping dsh-web.service …
+Dec 09 20:09:59  Stopped dsh-web.service: Consumed 34.997s CPU time, 1.3G memory peak.
+Dec 09 20:09:59  Started dsh-web.service …
+Dec 09 20:10:02  dsh[371182]: [dsh-phoenix] loaded (…)
+```
+
+判据（与第三十四轮同一套）：`~/tmp/dsh-phoenix-state.json` 里
+
+```json
+{"generation": 40, "lifecycleState": "running", "goalId": null,
+ "pendingResume": false, "deferDeadline": 0, "updatedAt": 1796818210825}
+```
+
+`updatedAt = 2026-12-09 20:10:10 CST`，即 phoenix 在**新进程加载时**写的；**两次重启都没有把 generation 推高** ⇒
+它们**不是 phoenix 的代际**，来源在**沙箱之外**（桌面/操作员/上一个会话）。
+这一条决定了本轮怎么读 `contentDrifted`：20:10 那次换进程是**外部给的**，不是自更新循环修好了。
+
+### 40.4 交接验收：`#113` / `#114` 的行为指纹，五轮以来第一次在活进程对上
+
+```text
+$ ros2_gui_start {app: rviz2, args: "--help", label: "r35-ghost"}
+  ok: false   code: START_FAILED
+  message: GUI 进程在启动窗口内已退出（exit 0）——没有窗口可以观察；已捕获输出（已净化控制/方向字符）：
+           (.rviz) to load / -f, --fixed-frame … / --fullscreen …
+  warnings: [2 项不是环境变量… 3 项是显示/会话标识（DISPLAY 等），未传给子进程…]
+$ ros2_gui_list → sessions: []            ← 幽灵会话没有被登记，label 也没被占
+
+$ motion_validate {robot: "r35missing", trajectory: "/tmp/nonexistent_traj.json"}
+  ok: false   code: PROFILE_UNREADABLE
+  message: 无法读取机器人「r35missing」的档案：robot_profile.py load 失败（exit 1）
+           —— 拒绝给出「已校验」结论（fail-closed）。
+$ motion_validate {robot: "__r35_nonexistent_profile__", …}
+  ok: false   code: PROFILE_NAME_UNSAFE     ← 名字闸在 profile 读取之前
+```
+
+⇒ 第三十四轮的两个修复（`GuiManager.start()` 的启动窗口、`loadRequestedProfile` 的 fail-closed）
+**确实在 PID 371182 里跑着**。开工第一个 `ros2_env_check` 也是 **6/6 `contentDrifted: false`**、`stale: false`，
+`visiblePackages 454` / `totalTools 81` / `totalSkills 9`——与第三十四轮收工时逐字相同，说明这一代加载的就是 `main` 的 lib。
+
+### 40.5 F0（本轮最重）：**审批提示写的目的地，和真正执行的目的地，不是同一个东西**（四处）
+
+#### 40.5.1 本轮的问句，以及为什么它不在前几轮的清单里
+
+前九轮的问法是"谁能执行/写/发出去"→"过没过判据"→"判据挂在哪个函数上"→"这段字符串是数据还是语法"→
+"这个孩子和别的孩子在同一个世界里吗"→"这个'已启动'是谁说的"。本轮换成：
+
+> **人看到的那句话，和代码真正做的那件事，是同一件事吗？**
+
+`requestApproval(deps, exec, toolName, reason)` 的 `reason` 是**人手写的一段散文**，而执行用的是
+**另一组变量**。两者没有任何机制保证一致——`ingress` 判据只盖**工具结果**，不盖审批提示
+（提示走 approval 服务，进 UI 与会话日志，不经过 `finalizeToolResult`）。所以"提示"是这条链上
+**唯一一处没有人校验的字符串**。
+
+#### 40.5.2 逐条实测（都跑在**已构建的 lib** 上，`_maint/r35/probe-approval.mjs`）
+
+```text
+$ node probe-approval.mjs        # 修复后
+install {"action":"start"}
+  → 将下载并运行鱼香ROS一键安装脚本（http://fishros.com/install，交互式菜单，需 sudo 权限），
+    保存为 /tmp/dsh-ros2/fishros-install 后在该 PTY 会话里以本用户身份执行。…
+install {"action":"start","installer":"/tmp/anything.sh"}
+  → 将获取并执行【调用方指定的自定义安装脚本】：来源 /tmp/anything.sh ——这不是鱼香ROS默认地址
+    （http://fishros.com/install），脚本内容由该来源决定。保存为 …/fishros-install 后在该 PTY 会话里
+    以本用户身份执行（交互式，通常需要 sudo 权限）。…
+topic_pub
+  → 将向话题 /cmd_vel 发布 geometry_msgs/msg/Twist 消息（rate=1Hz，一次）。消息内容：{linear: {x: 1.0}}
+robot_register dir=/tmp/elsewhere
+  → 将采集机器人「lite」本体信息（…）并写入档案（/tmp/elsewhere/lite.yaml）（调用方指定的 --dir，不是默认档案目录），随后自动拉起 safety_monitor。
+```
+
+修复**之前**（`git show 61f56ac:…`）这四处的原文分别是：
+
+| 工具 | 提示里写的 | 代码真正做的 |
+| --- | --- | --- |
+| `ros2_install` | `将下载并运行鱼香ROS一键安装脚本（http://fishros.com/install…）` —— **无条件** | `installer` 接受任意 http(s) URL / 本地路径，`curl/cp` 到 `$TMPDIR/dsh-ros2/fishros-install`，再**以本用户身份**在 PTY 里 `bash boot`。`installer=/tmp/anything.sh` 时提示**逐字不变** |
+| `ros2_topic_pub` | 话题/类型/rate/条数，**消息体被省略**（`command` 里就是 `...`） | 把调用方给的 `message` **原样**发到每一个订阅者（含 latched 的 cmd 类话题） |
+| `ros2_bag_record` | 只有 `command` | `cwd` 决定相对 `--output` 落在哪儿（`ros2_colcon_build` / `ros2_rosdep_install` 早就带 cwd 了，这里漏了） |
+| `robot_register` | `~/.dsh-ros2/robots/<name>.yaml` —— **无条件** | `--dir` 覆盖 `robot_profile.py` 的 `DEFAULT_DIR`（`ap.add_argument("--dir"); DEFAULT_DIR = args.dir`），`dir=/tmp/elsewhere` 时写的是 `/tmp/elsewhere/<name>.yaml` |
+
+**为什么这算安全面而不是文案**：`ros2_install` 那条的执行体是**下载来的脚本 + sudo**，
+审批提示是它唯一的人格担保；一份"说是鱼香ROS、实际是任意 URL"的提示，等于把"批准一个已知安装器"
+变成了"批准一个未知安装器"。`robot_register` 那条写的是**后续运动校验的限位/工作空间来源**，
+写到哪儿决定下一轮 `motion_validate` 读到谁。
+
+#### 40.5.3 修法：提示从**执行值**生成，而不是重打一遍
+
+| 站点 | 做法 |
+| --- | --- |
+| `ros2_install` | 把 `installer` / `bootDir` / `boot` 的解析**提到审批之前**，提示分两支：默认地址 → 原句 + **落地路径**；自定义 → 明说"**不是**鱼香ROS默认地址"并点名来源。这样"提示说 fishros.com 而执行别的"在结构上不可能 |
+| `ros2_topic_pub` | 追加 `消息内容：<bounded message>`，并补上 `reliability`（此前只报 durability） |
+| `ros2_bag_record` | 追加 `（写入目录：<cwd>）`，无 cwd 时明说"output 若是相对路径则落在插件工作区" |
+| `robot_register` | 解析出**目标文件路径**（`--dir` 归一化去尾斜杠），给了 `--dir` 时加"不是默认档案目录" |
+
+两处**用户可控字符串**（`installer`、`message`）都要进人的眼睛，所以都过 `boundToolData`
+（**200 / 400 字节上限 + 控制/方向字符策略**）——提示不是工具结果，`ingress` 盖不到它，
+收口只能在做字符串的这一行。
+
+#### 40.5.4 可证伪（撤门实测）
+
+| 撤掉什么 | 结果 |
+| --- | --- |
+| 四处旧句子全部还原 | **5 红**：`names the caller-supplied installer` · `strips direction characters` · `names the directory the bag will land in` · `shows the payload it will publish` · `names an overridden --dir destination` |
+| 只还原 `ros2_topic_pub` 的旧句子 | **1 红**（正是 `shows the payload …`） |
+| 还原 `robot_register` 旧句子 | **1 红**（overridden `--dir`），**default 对照仍绿** |
+| 还原 `runner.ts` 的 `[env]` 标签 | **1 红** |
+| 全部还原后恢复 | 全绿（见 40.8） |
+
+**两条"默认句子"对照用例在两个版本下都绿**——这是有意的：它们守住"没有覆盖时提示必须说默认值"，
+不参与证明缺陷，用来防止"为了过测试把所有提示都改成通用句"。
+
+### 40.6 开发管理（分支 / 规范提交 / 真 PR / CI 绿 / 分支清理）
+
+| PR | 标题 | 分支 | 提交 | CI | 结果 |
+| --- | --- | --- | --- | --- | --- |
+| **#121** | `fix: approval prompts must name the target that will actually be executed` | `fix/round-35-approval-names-the-target` | `0941631` fix(core) + `c7b2f83` fix(profile) | **5/5 绿** | `--merge` → `13e63d3` |
+| **#122** | `ci(dependabot): hold @types/node at the engines floor at every semver level` | `fix/dependabot-types-node-rule-c` | `d05cf61` ci(dependabot) | **5/5 绿** | `--merge` → `baca040` |
+| **#123** | `fix(common): the failure diagnostic must say WHICH process's env it shows` | `fix/round-35-env-note-label` | `8eef533` fix(common) | **5/5 绿** | `--merge` → `41c5b4f` |
+| **#120** | `chore(deps): bump vitest from 5.1.0 to 5.1.2` | dependabot | — | **check(22)/(24) 绿** | `--merge` → `52ad6de` |
+| **#119** | `chore(deps): bump @types/node from 22.20.5 to 22.20.7` | dependabot | — | 绿 | **关闭**（规则 C，见 40.7） |
+
+`main` 轨迹：`61f56ac` →（#120）`52ad6de` →（#121）`13e63d3` →（#122）`baca040` →（#123）`41c5b4f`。
+
+#### 40.6.1 分支清理：这次**先逐文件核，再删**
+
+第三十四轮登记的两条 `[gone]` 分支（上游早已删除、本地还留着影子），本轮按"`git diff main <b> -- <file>`
+逐文件核"的判据处理。用**merge-base** 比 blob，避免把"main 之后又改了很多"误读成"这个补丁没进 main"：
+
+```text
+$ mb=$(git merge-base main fix/private-write-surfaces)      # 05e766d
+  SAME  packages/common/scripts/private_paths.py
+  SAME  packages/common/scripts/robot_profile.py
+  SAME  packages/common/tests/private-paths-parity.spec.ts
+  SAME  packages/core/scripts/pty_session.py
+  SAME  packages/core/tests/pty-helper-privacy.spec.ts
+  DIFF  packages/profile/scripts/zero_pose_semantics.py     ← 见下
+  DIFF  README*.md / CHANGELOG.md / docs/safety.md          ← main 之后又改过，正常
+$ mb=$(git merge-base main feat/ros2-toolchain-prompt-guidance)   # dfcc7bc
+  SAME  docs/verification-toolchain-efficiency.md
+  SAME  docs/verification-toolchain-guidance.md
+  SAME  packages/core/tests/guidance.spec.ts                ← 断言在 main 里且绿
+  DIFF  packages/core/src/guidance.ts / index.ts            ← main 之后又改过
+```
+
+`zero_pose_semantics.py` 的 `DIFF` 不是"没进 main"——main 里的版本**更强**（`mkdtemp` + `private_paths.write_private_file`，
+即第二十六轮那三处修复）：
+
+```text
+$ grep -n "mkdtemp\|write_private_file" main:packages/profile/scripts/zero_pose_semantics.py
+  170: return tempfile.mkdtemp(prefix="dsh-ros2-zero-pose-")
+  182: private_paths.write_private_file(path, build_zero_pose_joints_script(duration))
+$ grep -n "ros2_topology" main:packages/core/src/guidance.ts
+   83: 'Start with `ros2_topology`: one call returns every node with its publishers,'
+```
+
+⇒ 两条分支**内容已在上游**，删除（`git branch -D`）。远端另有**一条陈旧 dependabot 分支**
+（`dependabot/npm_and_yarn/vitest-5.1.0`，对应 PR 早已合入、无 open PR），一并删掉：
+
+```text
+$ gh api -X DELETE repos/StvLi/dsh-ros2/git/refs/heads/dependabot/npm_and_yarn/vitest-5.1.0
+$ git ls-remote --heads origin
+41c5b4f…  refs/heads/main          ← 只剩这一条
+```
+
+### 40.7 step 2 判定：两个 Dependabot PR，一个拒、一个合
+
+**#120 `vitest` 5.1.0 → 5.1.2（devDep，patch）——合。**
+规则 B（devDep 必须可安装）+ 常规补丁级；CI `check(22)`/`check(24)` 双绿（`pnpm install --frozen-lockfile`
++ `audit` + `typecheck` + `test` + `build` + tarball 门）。**本地无法复算**：沙箱里 `pnpm install` 直接
+`ERR_SQLITE_ERROR unable to open database file`（进不了 store 的 sqlite），所以本轮这一条**以 CI 为准**，并如实标注。
+
+**#119 `@types/node` ^22.19.0 → ^22.20.7 —— 拒。**
+`docs/dependency-policy.md` **规则 C** 的原话是"钉 `engines` 下界，不追最新"，而且**决策表里已经判过同类**：
+
+```text
+| #58 | @types/node ^24.13.3 → ^26.6.3 | 拒绝；改为 ^22.19.0（向下） | 规则 C：engines 下界是 ^22.19.0 |
+```
+
+本 PR 只是**幅度小到看着无害**：它把**声明的类型下界**抬到 `engines`（^22.19.0）之上，而理由是"补丁更安全"——
+这不是规则 C 的内容。所以按决策表关闭，并在 **#119 的评论**里贴出规则 C 与 #58 的先例。
+
+**顺带发现的第二件事（本轮 #122 的存在理由）：规则与它的机械执行说的不是同一句话。**
+`.github/dependabot.yml` 的 `ignore` 只挡 `version-update:semver-major`，注释还写着
+"Patch/minor inside 22.x are still allowed through"——于是**声明的类型下界每周往上爬一个补丁**，
+而每周重开的那个 PR **没有任何 advisory 支撑**（#119 就是它）。→ 本轮把 `ignore` 收紧到
+**major + minor + patch**，同时改正策略文档里那句自相矛盾的话（"允许 22.x 内的 patch/minor"）。
+`ignore` 只盖**版本更新**，真正的 advisory 仍会以 **security update** 抵达，所以没有压掉安全通道。
+
+> 这与本轮的主题是同一条：**"文档说 A、配置做 B" 就是一种"说的和做的不是同一件事"**。
+> 判据不是"两处都在"，而是"两处说的是同一句话"。
+
+### 40.8 step 5：安全扫描（与上一轮同口径，逐项）
+
+| 面 | 本轮 | 与上轮 |
+| --- | --- | --- |
+| 供应链审计 `pnpm run audit` / `audit:dev-high` / `audit:all` | **`No known vulnerabilities found` ×3**（脚本钉 `registry.npmjs.org`） | 不变 |
+| **CodeQL open** | **0**（本轮 token 正常，`gh api …/code-scanning/alerts?state=open` 实读；历史 30 条全部 `fixed`） | 不变 |
+| **Dependabot alerts open** | **0**（实读） | 不变 |
+| 密钥（tracked 文件，排除本文档/CHANGELOG） | **0 条**（`sk-…`/`AIza…`/`ghp_…`/`gho_…`/`PRIVATE KEY`） | 不变 |
+| Python 执行面 | `shell=True`/`os.system`/`create_subprocess_shell`/`subprocess.call(`：**0** | 不变 |
+| TS 执行面 | `execSync`/`shell: true`/`eval(`/`new Function`：**0** | 不变 |
+| 审批面 | 调用行计数：core **20** / profile **3** / safety **3** / moveit **2** / vision **2** = **30**（+1 工厂在 `toolkit`） | 不变 |
+| 发布面 | CI 的 tarball 门在 #120/#121/#122/#123 四次 CI 里都跑了；本地 `npm pack` 在沙箱里仍跑不了 | 不变（以 CI 为准） |
+| **本轮新代码自审** | ① 四处提示只改**字符串来源**，无新写入/新路径/新子进程；② 两处用户可控值过 `boundToolData`（200/400 字节 + 字符策略）——审批提示**不经过** `finalizeToolResult`，所以这一行就是收口点；③ `runner.ts` 只换标签，不改任何判定；④ 全部新增断言都绑在"行为/文案"而不是"实现细节" | — |
+| **本轮修掉的安全相关面** | #121 的 `ros2_install` 与 `robot_register` 两处 = **审批面 vs 执行面的一致性**（安全面，不是体验面）；#122 = 让规则 C 真的被执行 | — |
+
+### 40.9 用例与自检基线
+
+| 面 | 第三十四轮 | 本轮 |
+| --- | --- | --- |
+| vitest（全量） | 544 通过 + 1 pty-skip | **552 通过 + 1 pty-skip**（**+8**） |
+| 逐包 | core 177(+1) / vision 64 / common 206 / dsh-ros2 29 / moveit 25 / state 19 / profile 14 / safety 10 | core **182**(+1) / vision **64** / common **207** / dsh-ros2 **29** / moveit **25** / state **19** / profile **16** / safety **10** |
+| 新增用例来源 | — | core `tools.spec.ts` **+5**（#121：自定义安装器 / 默认安装器对照 / 方向字符 / bag cwd / topic 消息体）；profile `tools.spec.ts` **+2**（#121：`--dir` 覆盖 / 默认路径对照）；common `runner.spec.ts` **+1**（#123） |
+| Python 自检 | 101 项 | **101 项不变**（本轮未改 Python）：robot_profile **38** / private_paths **16** / zero_pose_semantics **21** / image_snapshot **7** + sidecar **19** 场景，全 OK |
+| `typecheck` | 10/10 | **10/10**（本轮本地三条门都跑了：`build && typecheck && test`——第三十四轮的教训） |
+| 撤门实测（可证伪） | #113 2 红 / #114 4 红 | **#121：5 红**（core 4 + profile 1），两条"默认句子"对照仍绿；**#123：1 红** |
+| 本地 vitest 版本 | 5.0.5（锁文件 5.1.0） | **5.0.5（锁文件 5.1.2）** —— 漂移扩大，见 §5 |
+
+### 40.10 step 4：dsh-phoenix —— 本轮**没有**新的 lib 进活进程，`contentDrifted` 6/6 true 就是证据
+
+- 20:10:02 那一代（PID 371182）加载的是 `main = 61f56ac` 的 lib；本轮三处修复**在 20:21 才 build 完成**，
+  所以它们**不在**活进程里。这一条**不靠推断**，靠机器可读信号：
+
+```text
+$ ros2_env_check            （开工第一个 ros2 调用，20:11）
+  6/6 contentDrifted: false, stale: false      ← 磁盘 = 内存
+$ pnpm run build           （20:21，三处修复 + #123 之后）
+$ ros2_env_check           （收工前）
+  6/6 contentDrifted: true,  stale: true       ← 磁盘新、内存旧
+  warnings: 检测到磁盘上的 dsh-ros2 bundle 内容已变（版本号没变）…
+```
+
+- 想让它们进活进程，只能重启；而**这条机器上的重启通道仍然是断的**（本轮复核，与第三十三/三十四轮逐字相同）：
+
+```text
+$ systemctl --user is-active dsh-web      → Failed to connect to bus: No data available   (exit 1)
+$ busctl --user get-property … Manager Version → s "255.4-1ubuntu8.18"                    (exit 0)
+```
+
+  同一个 socket 上 `systemctl` 死、`busctl` 活 ⇒ phoenix 的 `systemd-run --user … systemctl …` 在本会话
+  **执行不了**，而 `busctl … RestartUnit ss dsh-web.service replace` 是**已证明可派发**的那一条。
+
+- **本轮同样不代为执行**（理由与第三十四轮相同且更硬）：它会切断"写这份文档"的这一次会话。
+  ⇒ 本轮关于"已落地"的全部措辞一律是：**已进 `main` 与 `lib`，未进活进程**。
+  下一轮的验收判据见 §40.11 第 1 条。
+
+### 40.11 结论与教训
+
+- **"提示"是这条链上唯一没人校验的字符串。** 前十轮把出口（能不能执行/写/发出去）、入口（进上下文的字节）、
+  判据所在函数、子进程世界都量过，唯独**人对机器的授权界面**没人量：`reason` 是手写散文，执行用另一组变量，
+  中间没有机制。四处实测全部不一致——**这不是笔误，是结构**。
+- **"补丁级无害"是另一种逃避。** `@types/node` 的 patch bump 看着无害，但它每周把"声明的下界"往上抬一格，
+  而规则 C 说的正是"声明值 = `engines` 下界"。规则写了、机械配置只挡一半 ⇒ 等于没写。**规则与它的执行必须同句。**
+- **"读不到"要先给证据，再下结论。** 本轮 gen-40 的结局**不可观测**（journal 只剩 12-05 之后），
+  这一条只能写成"不可观测"，不能写成 0，也不能写成"仍失败"。判据是 `journalctl --list-boots` 的
+  FIRST ENTRY，而不是"我 grep 没看到"。
+- **外部重启会把"我修好了"变成"我看错了"。** 本轮两次 stop/start 都来自沙箱之外，generation 仍是 40。
+  如果不是先读了 `generation` 和 `updatedAt`，很容易把 20:10 的换进程写成"phoenix 循环修好了"。
+- **缓存/版本号都不是事实来源。** 本轮唯一能证明"修复没进活进程"的信号是 `contentDrifted`
+  6/6 `true`（而且是我自己 build 造成的）；唯一能证明"#113/#114 进了"的是**行为指纹**。
+  **两条都不是"我发了请求"。**
+
+### 40.12 未闭环观测（写给下一轮，别当"已落地"引用）
+
+1. **本轮三处修复尚未进活进程**（`contentDrifted` 6/6 `true`，收工实测）。重载后的**行为指纹**：
+   - `ros2_install action=start installer=/tmp/x.sh` 的审批提示必须出现"**不是鱼香ROS默认地址**"；
+   - `ros2_topic_pub` 的提示必须包含"消息内容："+消息体；
+   - `robot_register dir=…` 的提示必须出现该目录且带"不是默认档案目录"；
+   - 任一失败命令的错误里，`[env]` 行必须写"**插件进程环境**"，且**不再**出现"宿主环境："。
+2. **§39.12 第 3/4 条仍未闭环**（`robot_safety_start` 的措辞、后台任务结果里的 `pid`）——两条都需要
+   一次**真审批**，下一轮请主动申请，而不是绕开。
+3. **`ros2_launch` 的 `cwd` 没进审批提示**（本轮**评估后有意不改**）：`ros2 launch <pkg> <file>` 由
+   ament index 解析，cwd 不改变"执行什么"；但 `args` 里可以有相对路径。若下一轮认为该收，
+   按 `ros2_bag_record` 的写法（`（cwd: …）`）加一行即可——**这是一个已知的、写在这里的不一致**，
+   不是"已经一致"。
+4. **本地 vitest 5.0.5 vs 锁文件 5.1.2**：沙箱进不了 pnpm store，仍无解；`#120` 之后漂移更大。
+5. **agent 的 bash 沙箱没有可用 GLX**：GUI 渲染只能用活进程验收（39.5.4 的 `BadValue` 仍成立）。
+6. **`@types/node` 的 PR 不应再出现**：若下一轮它又开着，说明 #122 的 `ignore` 没生效（这是**可证伪**的预测）。
