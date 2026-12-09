@@ -420,11 +420,19 @@ export async function runCommand(bin: string, args: string[], opts: RunOptions =
     const e = error as NodeJS.ErrnoException & { stdout?: string; stderr?: string; killed?: boolean; signal?: string }
     const timedOut = e.killed === true || e.signal === 'SIGKILL'
     const exitCode = typeof e.code === 'number' ? e.code : null
-    const hostEnv = `AMENT_PREFIX_PATH=${process.env.AMENT_PREFIX_PATH ?? ''} COLCON_PREFIX_PATH=${process.env.COLCON_PREFIX_PATH ?? ''}`
+    // These two are read from the PLUGIN process, never from the child that just
+    // failed: the setup chain is prepended inside the child's `bash -lc`, so
+    // unless the operator exported them into the harness's own environment they
+    // are empty here — and empty is then the NORMAL reading, not a finding.
+    // Round 34 measured them permanently empty; round 35 relabelled the line,
+    // because a diagnostic that calls itself "宿主环境" while describing the
+    // plugin process sends the next reader looking in the wrong place (it did
+    // exactly that for one round).
+    const pluginEnv = `AMENT_PREFIX_PATH=${process.env.AMENT_PREFIX_PATH ?? ''} COLCON_PREFIX_PATH=${process.env.COLCON_PREFIX_PATH ?? ''}`
     const diag = [
       envNote ? `[env] ${envNote}` : '',
       setup.explicit && !setup.sourcePath ? '[env] 未检测到 source 路径（rosSetup 不含 source 或非标准格式）' : '',
-      timedOut ? '' : `[env] 宿主环境：${hostEnv}`,
+      timedOut ? '' : `[env] 插件进程环境（不是子进程；setup 链只在子进程里生效，故此处为空属正常）：${pluginEnv}`,
     ].filter(Boolean).join('\n')
     const message = [
       timedOut ? `timed out after ${timeoutMs}ms` : e.message,
