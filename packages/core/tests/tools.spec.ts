@@ -1714,3 +1714,102 @@ describe('ros2_interface_create — atomic create', () => {
     }
   })
 })
+
+/**
+ * The approval prompt is the ONLY thing the operator sees before a write, an
+ * execution, or a host-level install runs. A prompt that names a fixed default
+ * while a parameter redirects the action asks for consent to something else —
+ * so the sentence must be derived from the values the code actually uses.
+ *
+ * These tests pin the *reported* target to the *executed* target. Each one is
+ * falsifiable: restore the old constant sentence and the assertion fails.
+ */
+describe('approval prompts name the target that will actually be executed', () => {
+  /** Capture the prompt text and refuse, so nothing runs. */
+  function denyReason(): { reasons: string[]; approval: (req: unknown) => Promise<string> } {
+    const reasons: string[] = []
+    return {
+      reasons,
+      approval: async (req: unknown) => {
+        reasons.push(String((req as { reason?: string }).reason ?? ''))
+        return 'denied'
+      },
+    }
+  }
+
+  it('ros2_install names the caller-supplied installer, not the FishROS default', async () => {
+    const { reasons, approval } = denyReason()
+    // No ROS2 on the host, so `start` reaches the approval gate.
+    const run = makeRun((bin) => (bin === 'bash' ? { ok: true, stdout: '' } : { ok: false, stdout: '', exitCode: 127 }))
+    const t = createRos2Tools({ run, approval }).find((x) => x.name === 'ros2_install')
+    if (!t) throw new Error('ros2_install not registered')
+
+    const custom = 'http://mirror.invalid/other-installer.sh'
+    const out = (await t.execute({ action: 'start', installer: custom }, execStub)) as ToolResult
+    expect(out.ok).toBe(false)
+    expect(out.error?.code).toBe('APPROVAL_DENIED')
+
+    expect(reasons).toHaveLength(1)
+    // The source that will be fetched must appear…
+    expect(reasons[0]).toContain(custom)
+    // …and the sentence must not claim the FishROS default is what runs.
+    expect(reasons[0]).toContain('不是鱼香ROS默认地址')
+    expect(reasons[0]).not.toContain('将下载并运行鱼香ROS一键安装脚本')
+    // The landing path is named too: it is where the executed bytes come from.
+    expect(reasons[0]).toContain('fishros-install')
+  })
+
+  it('ros2_install names the FishROS default when no override is given', async () => {
+    const { reasons, approval } = denyReason()
+    const run = makeRun((bin) => (bin === 'bash' ? { ok: true, stdout: '' } : { ok: false, stdout: '', exitCode: 127 }))
+    const t = createRos2Tools({ run, approval }).find((x) => x.name === 'ros2_install')
+    if (!t) throw new Error('ros2_install not registered')
+
+    await t.execute({ action: 'start' }, execStub)
+    expect(reasons[0]).toContain('http://fishros.com/install')
+    expect(reasons[0]).not.toContain('自定义安装脚本')
+  })
+
+  it('ros2_install strips direction characters out of the installer it echoes', async () => {
+    const { reasons, approval } = denyReason()
+    const run = makeRun((bin) => (bin === 'bash' ? { ok: true, stdout: '' } : { ok: false, stdout: '', exitCode: 127 }))
+    const t = createRos2Tools({ run, approval }).find((x) => x.name === 'ros2_install')
+    if (!t) throw new Error('ros2_install not registered')
+
+    // A right-to-left override in a URL can redraw the prompt it appears in.
+    await t.execute({ action: 'start', installer: 'http://mirror.invalid/\u202eevil.sh' }, execStub)
+    expect(reasons[0]).toContain('http://mirror.invalid/')
+    expect(reasons[0]).not.toContain('\u202e')
+  })
+
+  it('ros2_bag_record names the directory the bag will land in', async () => {
+    const { reasons, approval } = denyReason()
+    const run = makeRun(() => ({ stdout: '' }))
+    const t = createRos2Tools({ run, approval }).find((x) => x.name === 'ros2_bag_record')
+    if (!t) throw new Error('ros2_bag_record not registered')
+
+    const out = (await t.execute(
+      { topics: '/joint_states', output: 'bag1', duration: 2, cwd: '/tmp/r35-bag' },
+      execStub,
+    )) as ToolResult
+    expect(out.error?.code).toBe('APPROVAL_DENIED')
+    expect(reasons[0]).toContain('/tmp/r35-bag')
+    expect(reasons[0]).toContain('bag1')
+  })
+
+  it('ros2_topic_pub shows the payload it will publish, not an ellipsis', async () => {
+    const { reasons, approval } = denyReason()
+    const run = makeRun(() => ({ stdout: '' }))
+    const t = createRos2Tools({ run, approval }).find((x) => x.name === 'ros2_topic_pub')
+    if (!t) throw new Error('ros2_topic_pub not registered')
+
+    const out = (await t.execute(
+      { topic: '/cmd_vel', type: 'geometry_msgs/msg/Twist', message: '{linear: {x: 1.0}, angular: {z: 0.0}}', once: true },
+      execStub,
+    )) as ToolResult
+    expect(out.error?.code).toBe('APPROVAL_DENIED')
+    // The bytes that will reach every subscriber must be in the prompt.
+    expect(reasons[0]).toContain('linear: {x: 1.0}')
+    expect(reasons[0]).toContain('/cmd_vel')
+  })
+})

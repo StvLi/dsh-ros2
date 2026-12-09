@@ -39,6 +39,7 @@ import {
   type JobSnapshot,
   type NodeInfo,
   tail,
+  boundToolData,
   jsonOf,
   setSessionRosSetup,
   assessCaptureOutput,
@@ -587,7 +588,13 @@ function makeBagRecordTool(deps: CoreToolDeps) {
       const recordArgs = ['bag', 'record', ...topics, '--output', output]
       const command = `ros2 ${recordArgs.join(' ')} (duration ${duration}s)`
       if (topics.length === 0) return toolError('ros2_bag_record', command, 'NO_TOPICS', '需要至少一个 topic')
-      const approval = await requestApproval(deps, exec, 'ros2_bag_record', command)
+      // `cwd` decides where `--output` (often a relative default) lands, and it
+      // was missing from the prompt: `cwd=/somewhere` recorded into a directory
+      // the operator was never shown. `ros2_colcon_build` and
+      // `ros2_rosdep_install` already append it; this is the same convention.
+      const recordCwd = strOrUndefined(params.cwd)
+      const approval = await requestApproval(deps, exec, 'ros2_bag_record',
+        `${command}（写入目录：${recordCwd ?? '默认工作目录'}${recordCwd ? '' : '，output 若是相对路径则落在插件工作区'}）`)
       if (!approval.allowed) return deniedResult('ros2_bag_record', command, approval.outcome)
       // `ros2 bag record` runs until interrupted; our timeout is the stop signal.
       const res = await deps.run('ros2', recordArgs, { cwd: strOrUndefined(params.cwd), timeoutMs: duration * 1000 + 3000 })
@@ -793,17 +800,36 @@ function makeRos2InstallTool(deps: CoreToolDeps) {
             hint: '检测到已安装的 ROS2 但未 source——请配置 rosSetup（如 "source /opt/ros/<distro>/setup.bash && "）后重试，避免重复安装。',
           })
         }
-        const reason =
-          '将下载并运行鱼香ROS一键安装脚本（http://fishros.com/install，交互式菜单，需 sudo 权限），' +
-          '在主设备未安装 ROS2 时安装 ROS2。是否继续？ / Will download & run the FishROS one-click installer (interactive, needs sudo) to install ROS2.'
+        // Resolve WHAT will run BEFORE asking, and let the prompt name that.
+        //
+        // `installer` is a caller-supplied override (any http(s) URL, any local
+        // path, copied and then executed `bash boot` inside a PTY). A prompt
+        // that hard-codes "http://fishros.com/install" while the executed bytes
+        // come from somewhere else asks the operator to approve a target that
+        // is not the target: the one thing an approval prompt must not do.
+        // Measured before this change: `installer=/tmp/anything.sh` produced the
+        // fishros sentence verbatim. Both the source and the landing path are
+        // therefore derived from the same two values the download uses.
+        const installer = strOrUndefined(params.installer) ?? FISHROS_INSTALL_URL
+        const bootDir = path.join(process.env.TMPDIR ?? '/tmp', 'dsh-ros2')
+        const boot = path.join(bootDir, 'fishros-install')
+        // The source is user input rendered into a human prompt: bound it and
+        // drop control/direction characters, so a crafted URL cannot redraw the
+        // prompt it appears in.
+        const installerShown = String(boundToolData(installer, { stringLimit: 200 }).value ?? '')
+        const reason = installer === FISHROS_INSTALL_URL
+          ? `将下载并运行鱼香ROS一键安装脚本（${installerShown}，交互式菜单，需 sudo 权限），` +
+            `保存为 ${boot} 后在该 PTY 会话里以本用户身份执行。是否继续？ ` +
+            '/ Will download & run the FishROS one-click installer (interactive, needs sudo) to install ROS2.'
+          : `将获取并执行【调用方指定的自定义安装脚本】：来源 ${installerShown} ——` +
+            `这不是鱼香ROS默认地址（${FISHROS_INSTALL_URL}），脚本内容由该来源决定。` +
+            `保存为 ${boot} 后在该 PTY 会话里以本用户身份执行（交互式，通常需要 sudo 权限）。是否继续？ ` +
+            '/ Will fetch and EXECUTE a caller-supplied installer from the source above (NOT the FishROS default), interactive, needs sudo.'
         const approval = await requestApproval(deps, exec, 'ros2_install', reason)
         if (!approval.allowed) return deniedResult('ros2_install', command, approval.outcome)
 
         // Obtain the bootstrap script (default FishROS URL; local paths /
         // file:// copied directly for mirrors/tests). Execution happens in the PTY.
-        const installer = strOrUndefined(params.installer) ?? FISHROS_INSTALL_URL
-        const bootDir = path.join(process.env.TMPDIR ?? '/tmp', 'dsh-ros2')
-        const boot = path.join(bootDir, 'fishros-install')
         // The installer script is downloaded here and then EXECUTED (`bash boot`
         // inside the PTY). A pre-created directory, or a symlink at `boot`,
         // would redirect that write; the directory must be ours and private
@@ -2397,7 +2423,13 @@ function makeTopicPubTool(deps: ToolDeps) {
       if (qDur) pubArgs.push('--qos-durability', qDur)
       const command = `ros2 topic pub ${topic} ${type} ...`
       const approval = await requestApproval(deps, exec, 'ros2_topic_pub',
-        `将向话题 ${topic} 发布 ${type} 消息（rate=${rate}Hz，${once ? '一次' : count > 0 ? `${count} 条` : `约 ${Math.floor(timeoutMs / 1000)}s`}${qDur ? `，durability=${qDur}` : ''}）。`)
+        // The PAYLOAD is what gets published — approving "a message" without
+        // seeing it approves a shape, not the bytes that reach every subscriber
+        // (a latched command topic included). `command` deliberately elides it
+        // with `...`; the prompt does not. Bounded and character-judged, like
+        // every other user string rendered into a human prompt.
+        `将向话题 ${topic} 发布 ${type} 消息（rate=${rate}Hz，${once ? '一次' : count > 0 ? `${count} 条` : `约 ${Math.floor(timeoutMs / 1000)}s`}${qRel ? `，reliability=${qRel}` : ''}${qDur ? `，durability=${qDur}` : ''}）。` +
+        `消息内容：${String(boundToolData(message, { stringLimit: 400 }).value ?? '')}`)
       if (!approval.allowed) return deniedResult('ros2_topic_pub', command, approval.outcome)
       const res = await deps.run('ros2', pubArgs, { timeoutMs: timeoutMs + 5000 })
       const published = (res.stdout.match(/publishing #/g) ?? []).length
