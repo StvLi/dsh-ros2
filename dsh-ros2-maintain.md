@@ -9737,6 +9737,42 @@ $ busctl --user get-property … Manager Version → s "255.4-1ubuntu8.18"      
   ⇒ 本轮关于"已落地"的全部措辞一律是：**已进 `main` 与 `lib`，未进活进程**。
   下一轮的验收判据见 §40.11 第 1 条。
 
+### 40.10.1 本会话里**真的**发了一次请求（gen-41），并把"这条路为什么走不通"也量了
+
+第三十四轮只能观察到"请求被合并"，本轮把两半都测了：
+
+```text
+Dec 09 20:22:49  [dsh-phoenix] cordis tool: cordis_run
+Dec 09 20:22:52  [dsh-phoenix] restart requested (gen 41): plugin-change      ← 动态插件自带的请求
+Dec 09 20:22:56  [dsh-phoenix] restart already in-flight; coalesced plugin-change
+Dec 09 20:23:01  [dsh-phoenix] restart already in-flight; coalesced plugin-change
+Dec 09 20:23:15  [dsh-phoenix] restart already in-flight; coalesced round 35: reload lib/ so the
+                 approval-prompt fixes (installer / payload / bag cwd / profile dir) reach the live process
+```
+
+```json
+{"generation": 41, "lifecycleState": "deferred", "coalesced": true,
+ "deferDeadline": 1796819872379, "updatedAt": 1796818972379}
+```
+
+`deferDeadline = 20:37:52 CST` = 请求时刻 + 15 min（硬期限）。**显式 reason 是字符串**，
+journal 逐字引用了它——第三次确认：`[object Object]` 是**调用方传了对象**，不是 phoenix 的日志格式问题。
+
+**"为什么这条路一定走不通"这次是无害地量到的**（用 `true` 当命令，不碰 dsh-web）：
+
+```text
+$ systemd-run --user --no-block --collect /bin/sh -c "true"
+Failed to connect to bus: No data available           [exit 1]
+```
+
+⇒ phoenix 的 restart 命令**在本会话的沙箱里 spawn 都起不来**，硬期限到点只会得到 `restart cmd exit=1`。
+这与 `systemctl --user` 失败、`busctl --user` 可用是同一个分界（40.10）。**本轮同样不代为执行**那条 `busctl` 重启。
+
+> 一条副产品观察（**不是**本仓库的缺陷）：动态注册的工具在本会话里的**结果面显示的是调用参数**，
+> 不是 `execute` 的返回值——自建的 `phnx-3` 与预置的 `phoenix_round35` **两次都是**这样
+> （`{"request":false}` / `{"reason":…,"request":true}`）。所以"请求有没有被受理"**只能读 journal**，
+> 这与 §5 那条"`dsh.phoenix.requestRestart()` 不返回受理凭据"是同一件事的两层。
+
 ### 40.11 结论与教训
 
 - **"提示"是这条链上唯一没人校验的字符串。** 前十轮把出口（能不能执行/写/发出去）、入口（进上下文的字节）、
@@ -9755,7 +9791,11 @@ $ busctl --user get-property … Manager Version → s "255.4-1ubuntu8.18"      
 
 ### 40.12 未闭环观测（写给下一轮，别当"已落地"引用）
 
-1. **本轮三处修复尚未进活进程**（`contentDrifted` 6/6 `true`，收工实测）。重载后的**行为指纹**：
+1. **本轮三处修复尚未进活进程**（`contentDrifted` 6/6 `true`，收工实测）。**gen-41 已 armed**（20:22:52 请求、
+   20:23:15 连同显式 reason 一起被合并、硬期限 **20:37:52**），而 `systemd-run --user` 在本沙箱
+   `exit 1`（40.10.1）⇒ **预期 `restart cmd exit=1`**。判据是
+   `journalctl --user -u dsh-web --since "-2h" | grep -E "restart cmd exit|loaded \(graceful"`：
+   出现新 `loaded …` + 新 PID ⇒ 成功，按下面四条复测；出现 `exit=1` ⇒ 第七次连续失败，**先执行 `busctl` 那一条**。重载后的**行为指纹**：
    - `ros2_install action=start installer=/tmp/x.sh` 的审批提示必须出现"**不是鱼香ROS默认地址**"；
    - `ros2_topic_pub` 的提示必须包含"消息内容："+消息体；
    - `robot_register dir=…` 的提示必须出现该目录且带"不是默认档案目录"；
