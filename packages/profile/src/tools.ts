@@ -153,8 +153,18 @@ function makeRobotRegisterTool(deps: ToolDeps) {
           `机器人档案名只能包含字母/数字/._-（不得含路径分隔符或 ..），收到 ${JSON.stringify(name)}`)
       }
       const command = `robot_register name=${name}`
+      // The prompt must name the file that will be WRITTEN. `dir` moves
+      // `DEFAULT_DIR` in robot_profile.py (`--dir` overrides it), so a prompt
+      // that always says `~/.dsh-ros2/robots/<name>.yaml` describes a
+      // destination the caller may have replaced — measured before this change:
+      // `dir=/tmp/elsewhere` still produced the home-directory sentence.
+      const dirOverride = strOrUndefined(params.dir)
+      const targetPath = dirOverride
+        ? `${dirOverride.replace(/\/+$/, '')}/${name}.yaml`
+        : `~/.dsh-ros2/robots/${name}.yaml`
+      const dirNote = dirOverride ? '（调用方指定的 --dir，不是默认档案目录）' : ''
       const approval = await requestApproval(deps, exec, 'robot_register',
-        `将采集机器人「${name}」本体信息（URDF/关节/相机/MoveIt/零位语义）并写入档案（~/.dsh-ros2/robots/${name}.yaml）${params.startSafety === false ? '' : '，随后自动拉起 safety_monitor'}。`)
+        `将采集机器人「${name}」本体信息（URDF/关节/相机/MoveIt/零位语义）并写入档案（${targetPath}）${dirNote}${params.startSafety === false ? '' : '，随后自动拉起 safety_monitor'}。`)
       if (!approval.allowed) return deniedResult('robot_register', command, approval.outcome)
       const helperArgs = [commonScriptPath('robot_profile.py'), 'register', '--name', name]
       if (strOrUndefined(params.urdf)) helperArgs.push('--urdf', strOrUndefined(params.urdf)!)
