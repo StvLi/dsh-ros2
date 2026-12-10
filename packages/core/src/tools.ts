@@ -939,12 +939,20 @@ function makeLaunchTool(deps: CoreToolDeps) {
       const extra = strOrUndefined(params.args)?.split(/\s+/).filter(Boolean) ?? []
       const launchArgs = ['launch', pkg, launch, ...extra]
       const command = `ros2 ${launchArgs.join(' ')}`
+      // `cwd` decides where the launch process runs, and `args` routinely carry
+      // relative paths that only mean something from there — so the prompt must
+      // name it, exactly as `ros2_bag_record` and `ros2_colcon_build` do.
+      // Round 35 measured this gap and left it open on purpose; round 36 closes
+      // it rather than leaving a known inconsistency in the same sentence.
+      const launchCwd = strOrUndefined(params.cwd)
+      const cwdShown = launchCwd === undefined
+        ? '默认工作目录（插件 workspaceRoot）'
+        : `cwd: ${String(boundToolData(launchCwd, { stringLimit: 200 }).value ?? '')}`
       const approval = await requestApproval(deps, exec, 'ros2_launch',
-        `将以后台任务启动 launch：${command}（持续运行，用 DSH job 控制停止）`)
+        `将以后台任务启动 launch：${command}（${cwdShown}；持续运行，用 DSH job 控制停止）`)
       if (!approval.allowed) return deniedResult('ros2_launch', command, approval.outcome)
       if (!deps.jobs) return toolError('ros2_launch', command, 'JOBS_UNAVAILABLE', '后台任务服务不可用（需要 DSH jobs 支持）')
       const childEnv = await childEnvFor(deps)
-      const cwd = strOrUndefined(params.cwd)
       let jobId: string
       let hooks: JobHooks | undefined
       try {
@@ -956,7 +964,7 @@ function makeLaunchTool(deps: CoreToolDeps) {
           run: () => (hooks = spawnRosJob('ros2', launchArgs, {
             childEnv,
             ...seamOptionsFor(deps),
-            ...(cwd !== undefined ? { cwd } : {}),
+            ...(launchCwd !== undefined ? { cwd: launchCwd } : {}),
             outputLimitBytes: 16 * 1024 * 1024,
           })),
         })

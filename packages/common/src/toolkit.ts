@@ -429,6 +429,48 @@ export function tail(stderr: string): string[] {
 const ALLOWED_ONCE = 'allowed-once'
 
 /**
+ * Byte budget for one approval prompt.
+ *
+ * The prompt is the only surface where a human decides whether a machine may
+ * act, so it has to fit in front of that human. Round 35 found four call sites
+ * rendering a value that was not the value being executed and fixed each by
+ * hand; the structural half stayed open, because the ingress policy covers tool
+ * *results* and never covered the prompt. Measured in round 36 across the
+ * reachable approval paths with one adversarial string in every string
+ * parameter: of 22 measured prompts, 17 exceeded any readable size (max 50,131
+ * bytes) and all 17 carried ESC and bidi characters — the text a human reads
+ * could be both unreadable and redrawn by the value it was describing.
+ * `ros2_install`, the one site round 35 rewrote, came in at 678 bytes.
+ *
+ * 2000 bytes is a screenful: enough for the long-form sentences the call sites
+ * write, small enough that a truncated prompt is visibly truncated. Raised here
+ * rather than per call site because a rule that must be re-applied at every new
+ * approval point is not a rule; this function is the boundary every approval
+ * crosses.
+ */
+export const APPROVAL_PROMPT_BYTES = 2000
+
+/**
+ * Apply the ingress policy to one approval prompt: drop the characters that let
+ * a caller-supplied value rewrite the prompt it appears in, cap the size, and
+ * say so when anything changed.
+ *
+ * Newlines and tabs survive (`isDroppedChar` keeps them): multi-line prompts
+ * are structure a reader needs. When the policy bites, the note is appended
+ * *after* capping, so the operator always learns that the text above is not the
+ * whole value — a shortened reading must never look complete.
+ */
+export function judgeApprovalPrompt(reason: string): string {
+  const { value, report } = boundToolData(reason, { stringLimit: APPROVAL_PROMPT_BYTES })
+  const safe = typeof value === 'string' ? value : reason
+  if (report.dropped === 0 && report.truncated === 0) return safe
+  const parts: string[] = []
+  if (report.dropped > 0) parts.push(`移除 ${report.dropped} 个控制/方向字符`)
+  if (report.truncated > 0) parts.push(`截断 ${report.truncated} 处共 ${report.droppedBytes} 字节`)
+  return `${safe}\n（审批提示已按入口判据净化：${parts.join('；')}。完整值见本次工具调用的参数。）`
+}
+
+/**
  * Gate a write operation behind DSH user approval. Fails closed: no approval
  * service, no owning agent, an error, or any non-grant outcome all deny.
  */
@@ -440,7 +482,12 @@ export async function requestApproval(
 ): Promise<{ allowed: boolean; outcome: string }> {
   if (!deps.approval || !exec.agent) return { allowed: false, outcome: 'unavailable' }
   try {
-    const outcome = await deps.approval({ agent: exec.agent, toolName, reason, signal: exec.signal })
+    const outcome = await deps.approval({
+      agent: exec.agent,
+      toolName,
+      reason: judgeApprovalPrompt(reason),
+      signal: exec.signal,
+    })
     return { allowed: outcome === ALLOWED_ONCE, outcome }
   } catch {
     return { allowed: false, outcome: 'error' }

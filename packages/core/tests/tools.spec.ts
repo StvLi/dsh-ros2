@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildRos2InstallDownloadCommand, createRos2Tools, type CoreToolDeps } from '../src/tools.js'
-import { type RunFn, type ToolResult, type RosResult, declareExpectedBundles, getSessionRosSetup, registerLoadedBundle, setSessionRosSetup } from 'dsh-ros2-common'
+import { APPROVAL_PROMPT_BYTES, type RunFn, type ToolResult, type RosResult, declareExpectedBundles, getSessionRosSetup, registerLoadedBundle, setSessionRosSetup } from 'dsh-ros2-common'
 
 // The ros2_install interactive flow drives a real pseudo-terminal through
 // scripts/pty_session.py (python3 + pty). Some headless/container environments
@@ -1811,5 +1811,118 @@ describe('approval prompts name the target that will actually be executed', () =
     // The bytes that will reach every subscriber must be in the prompt.
     expect(reasons[0]).toContain('linear: {x: 1.0}')
     expect(reasons[0]).toContain('/cmd_vel')
+  })
+
+  it('ros2_launch names the working directory the launch process runs in', async () => {
+    const { reasons, approval } = denyReason()
+    const run = makeRun(() => ({ stdout: '' }))
+    const jobs = { start: () => 'job-1', list: () => [], get: () => undefined }
+    const t = createRos2Tools({ run, approval, jobs }).find((x) => x.name === 'ros2_launch')
+    if (!t) throw new Error('ros2_launch not registered')
+
+    // `args` carries relative paths that only resolve from `cwd`, so the prompt
+    // has to name the directory the process will actually start in.
+    const out = (await t.execute(
+      { package: 'lite_moveit2', launch: 'demo.launch.py', args: '--config cfg/nav.yaml', cwd: '/tmp/r36-launch' },
+      execStub,
+    )) as ToolResult
+    expect(out.error?.code).toBe('APPROVAL_DENIED')
+    expect(reasons[0]).toContain('/tmp/r36-launch')
+    expect(reasons[0]).toContain('lite_moveit2')
+    expect(reasons[0]).toContain('demo.launch.py')
+  })
+
+  it('ros2_launch says when it will use the default working directory', async () => {
+    const { reasons, approval } = denyReason()
+    const run = makeRun(() => ({ stdout: '' }))
+    const jobs = { start: () => 'job-1', list: () => [], get: () => undefined }
+    const t = createRos2Tools({ run, approval, jobs }).find((x) => x.name === 'ros2_launch')
+    if (!t) throw new Error('ros2_launch not registered')
+
+    await t.execute({ package: 'lite_moveit2', launch: 'demo.launch.py' }, execStub)
+    expect(reasons[0]).toContain('默认工作目录')
+    expect(reasons[0]).not.toContain('cwd:')
+  })
+})
+
+/**
+ * The prompt policy, swept over the whole surface (round 36).
+ *
+ * Round 35 fixed four individual prompts. That left 17 of the 22 reachable
+ * approval paths handing the operator up to 50 KB of caller-controlled text
+ * that still contained ESC and bidi overrides — measured, not assumed. The fix
+ * lives in `requestApproval` (the one function every approval crosses), so this
+ * test drives EVERY tool here with an adversarial string in every string
+ * parameter and asserts the property instead of naming the call sites that
+ * happened to be wrong.
+ *
+ * Falsifiable: drop the `judgeApprovalPrompt` call from `requestApproval` and
+ * these assertions fail with prompts tens of kilobytes long.
+ */
+describe('every approval prompt is bounded and cannot redraw itself', () => {
+  // 5 KiB + ESC[31m + RLO + zero-width space + 5 KiB: too big, and a value that
+  // would visually reverse the sentence judged after it.
+  const PAYLOAD = 'A'.repeat(5000) + '\u001b[31m\u202e\u200b' + 'B'.repeat(5000)
+
+  /**
+   * One argument set per member of the first enum parameter: which value an
+   * `action`/`mode` field carries decides whether the gate is reached at all
+   * (`action=status` never asks), so sweeping only the first member would miss
+   * most of the surface.
+   */
+  function argsVariants(spec: { properties?: Record<string, { type?: string; enum?: unknown[] }> }): Record<string, unknown>[] {
+    const props = spec.properties ?? {}
+    const base: Record<string, unknown> = {}
+    let enumName: string | undefined
+    for (const [name, property] of Object.entries(props)) {
+      const type = property?.type
+      if (Array.isArray(property?.enum) && property.enum.length > 0) {
+        base[name] = property.enum[0]
+        enumName ??= name
+      } else if (type === 'string') base[name] = PAYLOAD
+      else if (type === 'boolean') base[name] = false
+      else if (type === 'number') base[name] = 1
+      else if (type === 'array') base[name] = ['/tmp/sweep']
+      else base[name] = PAYLOAD
+    }
+    if (enumName === undefined) return [base]
+    return (props[enumName]?.enum ?? []).map((value) => ({ ...base, [enumName as string]: value }))
+  }
+
+  it('no core tool hands the operator an oversized or control-character prompt', async () => {
+    const reasons: string[] = []
+    const approval = async (req: unknown) => {
+      reasons.push(String((req as { reason?: string }).reason ?? ''))
+      return 'denied'
+    }
+    const jobs = {
+      start: () => {
+        throw new Error('jobs.start must never be reached when approval denies')
+      },
+      list: () => [],
+      get: () => undefined,
+    }
+    const tools = createRos2Tools({ run: makeRun(() => ({ stdout: '' })), approval, jobs })
+
+    for (const t of tools) {
+      for (const args of argsVariants(t.parameters as never)) {
+        try {
+          await t.execute(args, execStub)
+        } catch {
+          // A tool may refuse before it reaches the gate; that reading has no
+          // prompt to judge and is covered by its own contract.
+        }
+      }
+    }
+
+    // A sweep that measured nothing would pass vacuously.
+    expect(reasons.length).toBeGreaterThanOrEqual(15)
+    for (const reason of reasons) {
+      expect(Buffer.byteLength(reason, 'utf8')).toBeLessThanOrEqual(APPROVAL_PROMPT_BYTES + 400)
+      // C0/C1 controls (ESC, CR, NUL): they drive the terminal, not the reader.
+      expect(reason).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/)
+      // Bidi overrides and invisible carriers: they redraw the sentence.
+      expect(reason).not.toMatch(/[\u202a-\u202e\u2066-\u2069\u200b-\u200f]/)
+    }
   })
 })
