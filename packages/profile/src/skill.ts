@@ -86,8 +86,9 @@ with the known facts instead of re-discovering.
      \`FM frames=N\` + \`transformHasProblems=0\`.
 3. **Analyze / move** with profile facts:
    - Cameras: \`ros2_vision_analyze\` on profile cameras;
-   - MoveIt: \`moveit_move_to_pose {group, pose}\` using profile groups/named
-     poses; \`moveit_status\` before motion;
+   - MoveIt: \`moveit_move {mode: "pose_abs", group, pose}\` using profile
+     groups/named poses (motion is ONE tool with a \`mode\` parameter — there is
+     no separate move-to-pose tool); \`moveit_status\` before motion;
    - Posture: interpret renders against the profile's \`zero_pose\` semantics
      (calibrated via robot-registration) — do not guess.
 4. **Fallbacks**: if the profile is stale (TF/URDF changed), re-register
