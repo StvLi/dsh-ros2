@@ -159,3 +159,49 @@ describe('journey catalogue — composition invariant', () => {
       .not.toBe(allTools.length)
   })
 })
+
+/**
+ * The skills are routing text: an agent follows them literally, so a tool name
+ * that does not exist is not a typo — it is a step the agent cannot take.
+ *
+ * Round 36 asked the question the maintainer's §6 suggested ("skill text vs the
+ * real tool set") and measured it: across the five skill files, every
+ * tool-shaped identifier resolved except `moveit_move_to_pose` in the
+ * robot-retrieval flow, which named a tool this family never registered (motion
+ * is one `moveit_move` with a `mode`). Fixed there; pinned here.
+ *
+ * False positives are excluded by name rather than by pattern, because "looks
+ * like a tool" is not "is a tool": the five entries below are ROS topics/nodes
+ * and the two Python helpers the tools shell out to.
+ */
+describe('skill text only names tools that exist', () => {
+  /** Runtime facts a skill may name legitimately — not tool names. */
+  const NON_TOOL_IDENTIFIERS = new Set([
+    'robot_description', // ROS topic the profile publishes
+    'robot_description_abs', // its remapped name for the offscreen render
+    'robot_state_publisher', // the ROS node, not a tool
+    'robot_profile', // scripts/robot_profile.py (CLI helper)
+    'motion_validator', // scripts/motion_validator.py (run BY moveit_move)
+  ])
+
+  it('every tool-shaped identifier in a skill is a registered tool or a known runtime name', () => {
+    const problems: string[] = []
+    for (const bundle of BUNDLES) {
+      let text: string
+      try {
+        text = sourceFile(bundle, 'skill.ts')
+      } catch {
+        continue // this bundle ships no skill (state does not)
+      }
+      const identifiers = new Set(
+        [...text.matchAll(/\b((?:ros2|robot|moveit|motion)_[a-z0-9_]+)\b/g)].map((m) => m[1] as string),
+      )
+      for (const identifier of identifiers) {
+        if (allTools.includes(identifier)) continue
+        if (NON_TOOL_IDENTIFIERS.has(identifier)) continue
+        problems.push(`${bundle}/skill.ts names ${identifier}, which no bundle registers`)
+      }
+    }
+    expect(problems, 'a skill routes to a tool that does not exist').toEqual([])
+  })
+})
