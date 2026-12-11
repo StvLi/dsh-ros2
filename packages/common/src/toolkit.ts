@@ -617,6 +617,33 @@ export function defineRos2Tool<const S extends ParameterSchemaSpec, const O exte
 
 const SAFETY_STATE_TOPIC = '/safety/state'
 
+/**
+ * Read one `/safety/state` sample — deliberately with NO QoS switch.
+ *
+ * This is the one line in the gate that a future "hardening" pass is likely to
+ * touch, and touching it the obvious way breaks the gate in the direction that
+ * matters. Round 37 measured it on Jazzy against a publisher that emits ONE
+ * latched sample and then stays alive (the documented shape of `/safety/state`:
+ * transient-local, latched on change, liveness from `/safety/heartbeat`):
+ *
+ *   --once                                              → sample read
+ *   --once --qos-durability transient_local             → times out
+ *   --once --qos-reliability reliable --qos-durability … → sample read
+ *
+ * `ros2 topic info -v` on the waiting reader shows why: naming only the
+ * durability leaves reliability at the CLI's system default, so the request is
+ * BEST_EFFORT + TRANSIENT_LOCAL, and DDS never matches that pair (transient-local
+ * delivery requires reliable). The CLI's own default profile — no switch at all —
+ * is the one that reads both a latched transient-local publisher and an ordinary
+ * volatile one. Pinning `transient_local` here would therefore make a live LOCKED
+ * monitor read as "monitor down", and the default `safetyStrict: 'warn'` turns
+ * that into permission to move. `packages/common/tests/safety-gate.spec.ts` pins
+ * the argv so the change cannot happen silently; re-measure before changing it.
+ */
+function echoSafetyState(deps: ToolDeps): Promise<RosResult> {
+  return deps.run('ros2', ['topic', 'echo', SAFETY_STATE_TOPIC, '--once'], { timeoutMs: 3000 })
+}
+
 export interface SafetyFields {
   state?: string
   severity?: string
@@ -671,7 +698,7 @@ export async function enforceSafetyLock(
   opts: { skip?: boolean } = {},
 ): Promise<{ denied?: ToolResult; warning?: string }> {
   if (opts.skip) return {}
-  const res = await deps.run('ros2', ['topic', 'echo', SAFETY_STATE_TOPIC, '--once'], { timeoutMs: 3000 })
+  const res = await echoSafetyState(deps)
   if (!res.ok || !res.stdout.trim()) {
     const strict = deps.safetyStrict ?? 'warn'
     if (strict === 'reject') {
@@ -694,7 +721,7 @@ export async function enforceSafetyLock(
 
 /** Read the current latched /safety/state (monitor may be offline). */
 export async function readSafetyState(deps: ToolDeps): Promise<{ running: boolean; fields: SafetyFields }> {
-  const res = await deps.run('ros2', ['topic', 'echo', SAFETY_STATE_TOPIC, '--once'], { timeoutMs: 3000 })
+  const res = await echoSafetyState(deps)
   if (!res.ok || !res.stdout.trim()) return { running: false, fields: {} }
   return { running: true, fields: parseSafetyEcho(res.stdout) }
 }

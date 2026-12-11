@@ -1411,21 +1411,40 @@ export function createRos2Tools(deps: ToolDeps) {
     }),
     ros2Tool(deps, {
       name: 'ros2_topic_echo',
-      description: 'Sample one message from a topic (`ros2 topic echo <topic> --once`). Returns parsed JSON when possible. QoS overrides (--qos-reliability / --qos-durability) let you read TRANSIENT_LOCAL latched topics that volatile subscribers would miss. For message + rate + pub/sub counts together, use `ros2_topic_sample`.',
+      description: 'Sample one message from a topic (`ros2 topic echo <topic> --once`). Returns parsed JSON when possible. QoS overrides (--qos-reliability / --qos-durability) let you read TRANSIENT_LOCAL latched topics that volatile subscribers would miss; `qosDurability: "transient_local"` also asks for reliable delivery, because naming only the durability leaves reliability at BEST_EFFORT and TRANSIENT_LOCAL + BEST_EFFORT matches no publisher. For message + rate + pub/sub counts together, use `ros2_topic_sample`.',
       parameters: {
         topic: { type: 'string', required: true, description: 'Topic name, e.g. /joint_states.' },
         field: { type: 'string', default: '', description: 'Optional YAML field path to print, e.g. position.' },
         timeoutMs: { type: 'number', default: 8000, description: 'How long to wait for one message (ms).' },
-        qosReliability: { type: 'string', default: '', description: 'QoS reliability override: reliable | best_effort (empty = ros2 default).' },
-        qosDurability: { type: 'string', default: '', description: 'QoS durability override: transient_local | volatile (empty = ros2 default). Use transient_local to read latched topics.' },
+        qosReliability: { type: 'string', default: '', description: 'QoS reliability override: reliable | best_effort (empty = ros2 default, or reliable when qosDurability is transient_local).' },
+        qosDurability: { type: 'string', default: '', description: 'QoS durability override: transient_local | volatile (empty = ros2 default). Use transient_local to read latched topics — reliability is then set to reliable for you, because that pairing is the one DDS will match.' },
       },
-      buildArgs: (params) => [
-        'topic', 'echo', String(params.topic),
-        ...(strOrUndefined(params.field) ? ['--field', strOrUndefined(params.field)!] : []),
-        ...(strOrUndefined(params.qosReliability) ? ['--qos-reliability', strOrUndefined(params.qosReliability)!] : []),
-        ...(strOrUndefined(params.qosDurability) ? ['--qos-durability', strOrUndefined(params.qosDurability)!] : []),
-        '--once',
-      ],
+      buildArgs: (params) => {
+        const reliability = strOrUndefined(params.qosReliability)
+        const durability = strOrUndefined(params.qosDurability)
+        return [
+          'topic', 'echo', String(params.topic),
+          ...(strOrUndefined(params.field) ? ['--field', strOrUndefined(params.field)!] : []),
+          // Round 37, measured on Jazzy with a latched publisher that publishes
+          // once and stays alive (the documented shape of /safety/state and
+          // /tf_static): `--once` alone reads it, `--qos-durability
+          // transient_local` alone times out. Reason: naming one QoS dimension
+          // leaves the other at the CLI's system default, and the resulting
+          // request is BEST_EFFORT + TRANSIENT_LOCAL (`ros2 topic info -v`
+          // shows exactly that profile for the waiting reader), which DDS never
+          // matches — transient-local delivery requires RELIABLE. So the
+          // documented recipe "use transient_local to read latched topics" did
+          // not work, and the skills handed it to agents for /tf_static.
+          // Asking for RELIABLE only in the transient_local case keeps the
+          // deliberate `volatile` case alone: a caller reading a best-effort
+          // sensor topic with `qosDurability: "volatile"` still matches it.
+          ...(reliability !== undefined
+            ? ['--qos-reliability', reliability]
+            : durability === 'transient_local' ? ['--qos-reliability', 'reliable'] : []),
+          ...(durability !== undefined ? ['--qos-durability', durability] : []),
+          '--once',
+        ]
+      },
       runOpts: (params) => ({ timeoutMs: numOrUndefined(params.timeoutMs) ?? 8000 }),
       parse: (res) => parseJsonOrRaw(res.stdout),
       onNonZero: (res) => ({ message: 'no sample received', detail: res.stderr.trim() || res.stdout.trim() }),
