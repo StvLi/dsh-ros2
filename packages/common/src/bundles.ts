@@ -50,7 +50,7 @@
  * `dsh-ros2-core` true.
  */
 import { createHash } from 'node:crypto'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -100,6 +100,25 @@ export interface BundleDrift {
    * fingerprint, or `lib/` unreadable now) — absence must never read as `false`.
    */
   readonly contentDrifted?: boolean
+  /**
+   * True when a source file is NEWER than every built file in `lib/`.
+   *
+   * Round 37 measured the blind spot this closes: `contentDrifted` compares the
+   * loaded bytes with the bytes on disk, so when the checkout was never rebuilt
+   * after a merge, *both ends are the same stale build* and the report says
+   * `contentDrifted: false` — a clean bill of health for a process running code
+   * that is behind `main`. That is not hypothetical: a skill fix merged
+   * 2026-12-10 12:29 was still not served by the process started 2026-12-11
+   * 15:27 (the retrieval skill still named a tool that does not exist), while
+   * every automated signal was green.
+   *
+   * `undefined` when it cannot be judged: an installed package ships no `src/`,
+   * and that is not evidence of anything.
+   */
+  readonly buildStale?: boolean
+  /** Newest source / newest built mtime (ms), present only when `buildStale` is judged. */
+  readonly newestSourceMs?: number
+  readonly newestBuiltMs?: number
 }
 
 /** Per-bundle tool/skill surface, as read from its `surface` thunk. */
@@ -130,6 +149,15 @@ export interface BundleDriftReport {
   readonly missing: readonly string[]
   /** Mounted although the manifest does not declare it (e.g. an optional bundle). */
   readonly undeclared: readonly string[]
+  /**
+   * Bundles whose `src/` is newer than their `lib/`: the checkout was edited
+   * after the last build, so the process AND the bytes on disk are both behind
+   * the source. `contentDrifted` cannot report this — it compares the loaded
+   * bytes with the on-disk bytes, and those agree when nobody rebuilt
+   * (round 37). Empty when every mounted bundle is either installed (no `src/`)
+   * or built after its newest source file.
+   */
+  readonly buildStale: readonly string[]
 }
 
 /**
@@ -190,6 +218,72 @@ function walkFiles(root: string, dir: string): string[] {
     else if (entry.isFile()) out.push(relative(root, absolute))
   }
   return out
+}
+
+/**
+ * Newest mtime (ms) over every regular file under `dir`, or null when the
+ * directory is missing or unreadable.
+ *
+ * A build rewrites its outputs, so `newest(lib) >= build time >= newest(src)`
+ * holds for an up-to-date checkout and `newest(src) > newest(lib)` means some
+ * source file was written after the last build. Only `<` / `>` are compared, so
+ * a build that lands in the same millisecond as the edit is not reported.
+ */
+function newestMtimeMs(dir: string): number | null {
+  if (!existsSync(dir)) return null
+  let newest: number | null = null
+  const visit = (current: string): void => {
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      const absolute = join(current, entry.name)
+      if (entry.isDirectory()) {
+        visit(absolute)
+        continue
+      }
+      if (!entry.isFile()) continue
+      const { mtimeMs } = statSync(absolute)
+      if (newest === null || mtimeMs > newest) newest = mtimeMs
+    }
+  }
+  try {
+    visit(dir)
+  } catch {
+    return null
+  }
+  return newest
+}
+
+/** What a build-staleness read concluded about one package root. */
+export interface BuildFreshness {
+  /** False when the package ships no `src/` (an installed copy) — not evidence. */
+  readonly checked: boolean
+  readonly stale?: boolean
+  readonly newestSourceMs?: number
+  readonly newestBuiltMs?: number
+}
+
+/**
+ * Is `lib/` older than `src/`? — the question `contentDrifted` cannot answer.
+ *
+ * A checkout that was never rebuilt after a merge has `lib/` and the loaded
+ * module agreeing with each other and both behind `main`, so the loaded-vs-disk
+ * comparison reports `false` while the process runs code the repository no
+ * longer has. Round 37 measured exactly that (see `BundleDrift.buildStale`).
+ * Reading mtimes answers it without git, which matters because the process that
+ * needs to know is not allowed to guess what the checkout's HEAD is.
+ */
+export function buildFreshness(packageJsonPath: string): BuildFreshness {
+  const root = dirname(packageJsonPath)
+  const source = join(root, 'src')
+  if (!existsSync(source)) return { checked: false }
+  const sourceMs = newestMtimeMs(source)
+  const builtMs = newestMtimeMs(join(root, 'lib'))
+  if (sourceMs === null || builtMs === null) return { checked: false }
+  return {
+    checked: true,
+    stale: sourceMs > builtMs,
+    newestSourceMs: sourceMs,
+    newestBuiltMs: builtMs,
+  }
 }
 
 /** Runtime files of one package root (`lib/**` + its root manifests), or null. */
@@ -371,11 +465,17 @@ export function listLoadedBundles(): LoadedBundle[] {
  * `contentDrifted` is only present when both ends are known: a bundle that
  * never recorded a fingerprint, or whose `lib/` is unreadable now, yields
  * `undefined` rather than a fabricated `false`.
+ *
+ * `buildStale` (round 37) answers the other half of the same question — whether
+ * the bytes on disk are the bytes the repository has. `contentDrifted: false`
+ * cannot say that, because a checkout nobody rebuilt has the *same* stale build
+ * on both ends.
  */
 export function compareBundles(
   bundles: readonly LoadedBundle[],
   readInstalled: (bundle: LoadedBundle) => string | null = (b) => readVersionAt(b.packageJsonPath),
   readInstalledFingerprint: (bundle: LoadedBundle) => string | null = (b) => contentFingerprint(b.packageJsonPath),
+  readBuildFreshness: (bundle: LoadedBundle) => BuildFreshness = (b) => buildFreshness(b.packageJsonPath),
 ): BundleDrift[] {
   return bundles.map((bundle) => {
     const installed = readInstalled(bundle)
@@ -383,12 +483,16 @@ export function compareBundles(
     const contentDrifted = bundle.fingerprint !== undefined && installedFingerprint !== null
       ? bundle.fingerprint !== installedFingerprint
       : undefined
+    const build = readBuildFreshness(bundle)
     return {
       name: bundle.name,
       loaded: bundle.version,
       installed,
       drifted: installed !== null && installed !== bundle.version,
       ...(contentDrifted === undefined ? {} : { contentDrifted }),
+      ...(build.checked && build.stale !== undefined ? { buildStale: build.stale } : {}),
+      ...(build.newestSourceMs === undefined ? {} : { newestSourceMs: build.newestSourceMs }),
+      ...(build.newestBuiltMs === undefined ? {} : { newestBuiltMs: build.newestBuiltMs }),
     }
   })
 }
@@ -430,8 +534,7 @@ export function bundleDriftReport(): BundleDriftReport {
     loaded: bundles.map(({ name, version }) => ({ name, version })),
     drift,
     stale: drift.some((d) => d.drifted || d.contentDrifted === true),
-    unresolved: drift.filter((d) => d.installed === null).map((d) => d.name),
-    surface,
+    unresolved: drift.filter((d) => d.installed === null).map((d) => d.name),    surface,
     unreported,
     totalTools: surface.reduce((total, entry) => total + entry.tools, 0),
     totalSkills: surface.reduce((total, entry) => total + entry.skills.length, 0),
@@ -439,6 +542,7 @@ export function bundleDriftReport(): BundleDriftReport {
     declaredBy: declaration?.by ?? null,
     missing: expected.filter((name) => !names.includes(name)),
     undeclared: expected.length === 0 ? [] : names.filter((name) => !expected.includes(name)),
+    buildStale: drift.filter((d) => d.buildStale === true).map((d) => d.name),
   }
 }
 
@@ -484,6 +588,16 @@ export function formatBundleStartupReport(report: BundleDriftReport): BundleStar
   }
   if (report.unresolved.length > 0) {
     warnings.push(`以下已加载 bundle 的 package.json 已不可读，无法判断是否陈旧：${report.unresolved.join('、')}`)
+  }
+  // The checkout-behind-HEAD case (round 37). Deliberately a separate sentence,
+  // and deliberately not folded into `stale`: here the process and the disk
+  // AGREE — both are the same build — so "restart" would not help. The action is
+  // the opposite one: rebuild first.
+  if (report.buildStale.length > 0) {
+    warnings.push(
+      '以下 dsh-ros2 bundle 的 src/ 比 lib/ 新：这个 checkout 在最后一次构建之后被改过，' +
+      `运行中的进程与磁盘上的构建产物都落后于源码（${report.buildStale.join('、')}）。` +
+      '此时 contentDrifted 会是 false（两端同样是旧构建），重启也不会带来修复——请先 `pnpm run build` 再重启。')
   }
   if (report.unreported.length > 0) {
     warnings.push(

@@ -1877,6 +1877,11 @@ function makeEnvCheckTool(deps: CoreToolDeps) {
         declaredBy: bundles.declaredBy,
         missing: bundles.missing,
         undeclared: bundles.undeclared,
+        // Round 37: which mounted bundles were edited after the last build.
+        // Separate from `stale` on purpose — there the process and the disk
+        // agree on the same stale build, so a restart cannot fix it; the action
+        // is `pnpm run build` (which is also why it must never be folded in).
+        buildStale: bundles.buildStale,
       }
 
       // Issue #22, item 2: what the bundles registered is only half the answer;
