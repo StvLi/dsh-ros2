@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
   type LoadedBundle,
+  buildFreshness,
   bundleDriftReport,
   compareBundles,
   contentFingerprint,
@@ -553,5 +554,94 @@ describe('scheduleBundleStartupReport', () => {
     await vi.advanceTimersByTimeAsync(500)
     expect(info).toEqual([])
     vi.useRealTimers()
+  })
+})
+
+/**
+ * Build staleness (round 37).
+ *
+ * `contentDrifted` compares the bytes a process loaded with the bytes on disk.
+ * When a checkout was never rebuilt after a merge, BOTH ends are the same stale
+ * build, so it reports `false` — a clean bill of health for a process running
+ * code the repository no longer has. Measured: a skill fix merged 2026-12-10
+ * 12:29 was still being served by the process started 2026-12-11 15:27 (the
+ * retrieval skill still routed agents to `moveit_move_to_pose`, a tool no bundle
+ * registers), and every automated signal was green.
+ *
+ * `buildStale` answers the other question: did anything under `src/` change
+ * after the last build? It is mtime-based because the process cannot read
+ * `git HEAD` on its own, and it is `checked: false` for an installed package,
+ * which ships no `src/` — that absence is not evidence of anything.
+ */
+describe('build staleness (round 37)', () => {
+  /**
+   * Pin a file's mtime relative to now.
+   *
+   * The comparison is strictly `newest(src) > newest(lib)`, so a test that just
+   * writes files in sequence is a race: two writes in the same millisecond are a
+   * tie, which reads as "not stale" and would make the fresh case pass by
+   * accident. (It did, once, before this helper existed.) Every case here sets
+   * both sides explicitly.
+   */
+  function setMtime(file: string, offsetMs: number): void {
+    const when = new Date(Date.now() + offsetMs)
+    utimesSync(file, when, when)
+  }
+
+  it('is not stale when every built file is newer than every source file', () => {
+    const pkg = tempBuiltPackage('dsh-ros2-fresh', '0.1.0', 'export const a = 1\n')
+    const src = path.join(pkg.dir, 'src')
+    mkdirSync(src, { recursive: true })
+    const srcFile = path.join(src, 'index.ts')
+    writeFileSync(srcFile, 'export const a = 1\n')
+    setMtime(srcFile, -60_000)
+    expect(buildFreshness(pkg.packageJsonPath)).toMatchObject({ checked: true, stale: false })
+  })
+
+  it('flags a source file written after the last build', () => {
+    const pkg = tempBuiltPackage('dsh-ros2-stale-build', '0.1.0', 'export const a = 1\n')
+    const src = path.join(pkg.dir, 'src')
+    mkdirSync(src, { recursive: true })
+    const srcFile = path.join(src, 'index.ts')
+    writeFileSync(srcFile, 'export const a = 2\n')
+    setMtime(srcFile, 60_000)
+    expect(buildFreshness(pkg.packageJsonPath)).toMatchObject({ checked: true, stale: true })
+  })
+
+  it('does not judge an installed package: no src/ is not evidence', () => {
+    const pkg = tempBuiltPackage('dsh-ros2-installed-copy', '0.1.0', 'export const a = 1\n')
+    expect(buildFreshness(pkg.packageJsonPath)).toEqual({ checked: false })
+  })
+
+  it('reports buildStale while contentDrifted stays false — the blind spot, measured', () => {
+    const pkg = tempBuiltPackage('dsh-ros2-behind-head', '0.1.0', 'export const a = 1\n')
+    const own = readOwnVersion(pathToFileURL(pkg.libFile).href)
+    const asLoaded: LoadedBundle = { name: 'dsh-ros2-behind-head', ...own }
+    const src = path.join(pkg.dir, 'src')
+    mkdirSync(src, { recursive: true })
+    const srcFile = path.join(src, 'index.ts')
+    writeFileSync(srcFile, 'export const a = 2\n')
+    setMtime(srcFile, 60_000)
+
+    const [drift] = compareBundles([asLoaded])
+    // The process and the disk agree (nobody rebuilt) — which is exactly why
+    // the loaded-vs-disk comparison cannot see that both are behind.
+    expect(drift?.contentDrifted).toBe(false)
+    expect(drift?.buildStale).toBe(true)
+
+    const dispose = registerLoadedBundle(asLoaded)
+    try {
+      const report = bundleDriftReport()
+      expect(report.buildStale).toEqual(['dsh-ros2-behind-head'])
+      // ...and it must not be folded into `stale`: restarting changes nothing.
+      expect(report.stale).toBe(false)
+      const { warnings } = formatBundleStartupReport(report)
+      const warning = warnings.find((w) => w.includes('src/ 比 lib/ 新'))
+      expect(warning).toBeDefined()
+      expect(warning).toContain('pnpm run build')
+      expect(warning).toContain('重启也不会带来修复')
+    } finally {
+      dispose()
+    }
   })
 })
