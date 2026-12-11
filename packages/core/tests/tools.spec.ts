@@ -107,6 +107,71 @@ describe('ros2_topic_echo', () => {
     const out = await call('ros2_topic_echo', run, { topic: '/t' })
     expect(out.data).toEqual({ raw: 'header:\n  stamp: 1' })
   })
+
+  // Round 37 measured this on Jazzy against a publisher that publishes ONE
+  // latched sample and stays alive (the documented shape of /tf_static and
+  // /safety/state): `--once` alone reads it, `--qos-durability transient_local`
+  // alone times out, and `ros2 topic info -v` shows the waiting reader as
+  // BEST_EFFORT + TRANSIENT_LOCAL. Naming one QoS dimension leaves the other at
+  // the CLI's system default, and that pair is one DDS never matches
+  // (transient-local requires reliable). The recipe the tool and the skills
+  // advertised for latched topics therefore could not work.
+  describe('latched reads (transient_local)', () => {
+    it('pairs transient_local with reliable, the only pairing DDS matches', async () => {
+      const captured: string[][] = []
+      const run = makeRun((bin, args) => {
+        captured.push(args)
+        return { stdout: 'transforms: []\n' }
+      })
+      await call('ros2_topic_echo', run, { topic: '/tf_static', qosDurability: 'transient_local' })
+      const echoArgs = captured.find((a) => a[0] === 'topic' && a[1] === 'echo')
+      expect(echoArgs).toBeDefined()
+      const durability = echoArgs!.indexOf('--qos-durability')
+      const reliability = echoArgs!.indexOf('--qos-reliability')
+      expect(echoArgs![durability + 1]).toBe('transient_local')
+      expect(echoArgs![reliability + 1]).toBe('reliable')
+    })
+
+    it('keeps an explicit qosReliability instead of overriding it', async () => {
+      const captured: string[][] = []
+      const run = makeRun((bin, args) => {
+        captured.push(args)
+        return { stdout: 'x: 1\n' }
+      })
+      await call('ros2_topic_echo', run, { topic: '/t', qosDurability: 'transient_local', qosReliability: 'best_effort' })
+      const echoArgs = captured.find((a) => a[0] === 'topic' && a[1] === 'echo')
+      expect(echoArgs![echoArgs!.indexOf('--qos-reliability') + 1]).toBe('best_effort')
+    })
+
+    it('does not add reliability for a deliberate volatile read', async () => {
+      // The implied reliable is scoped to transient_local on purpose: reading a
+      // best-effort sensor topic with `qosDurability: "volatile"` must keep
+      // matching it, and a reliable reader does not match a best-effort writer.
+      const captured: string[][] = []
+      const run = makeRun((bin, args) => {
+        captured.push(args)
+        return { stdout: 'x: 1\n' }
+      })
+      await call('ros2_topic_echo', run, { topic: '/scan', qosDurability: 'volatile' })
+      const echoArgs = captured.find((a) => a[0] === 'topic' && a[1] === 'echo')
+      expect(echoArgs).not.toContain('--qos-reliability')
+    })
+
+    it('passes no QoS switch at all when the caller names none', async () => {
+      // Measured: the CLI's own default profile is the one that reads BOTH a
+      // latched transient-local publisher and an ordinary volatile one. Adding
+      // a QoS switch here (or a blanket reliability) would break that.
+      const captured: string[][] = []
+      const run = makeRun((bin, args) => {
+        captured.push(args)
+        return { stdout: 'x: 1\n' }
+      })
+      await call('ros2_topic_echo', run, { topic: '/joint_states' })
+      const echoArgs = captured.find((a) => a[0] === 'topic' && a[1] === 'echo')
+      expect(echoArgs).not.toContain('--qos-reliability')
+      expect(echoArgs).not.toContain('--qos-durability')
+    })
+  })
 })
 
 describe('ros2_graph', () => {
