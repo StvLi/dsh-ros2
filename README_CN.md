@@ -480,7 +480,7 @@ dsh-ros2/                      # pnpm monorepo（工作区根，private）
 
 - **`~/.ros/log` Permission denied**：ROS2 写日志目录失败。把 `rosLogDir` 设成**你自己拥有的、临时根目录之外**的目录（如 `~/.ros/log-dsh`）；`runCommand` 也会自动回退到私有 `mkdtemp` 目录。**不要**用 `/tmp` 下的固定名字——代价与插件现在会做的判定见配置表里 `rosLogDir` 的说明。
 - **stderr 里一堆 `RTPS_TRANSPORT_SHM` / FastDDS SHM 警告**：SHM 传输不可用（常见于容器/受限环境）的无害噪音，工具默认丢弃。
-- **`ros2 topic echo` 返回空**：先 `ros2_topic_info -v` 看 publisher 数与 QoS；transient-local 话题用 `--qos-durability transient_local` 采样。
+- **`ros2 topic echo` 返回空**：先 `ros2_topic_info -v` 看 publisher 数与 QoS；transient-local 话题用 `--qos-durability transient_local` 采样，且**必须同时给** `--qos-reliability reliable` —— 裸 CLI 只给 `--qos-durability` 时 reliability 会落回 BEST_EFFORT，而 BEST_EFFORT + TRANSIENT_LOCAL 匹配不到任何 publisher（`ros2_topic_echo {qosDurability: "transient_local"}` 会自动配对）。
 - **RViz2 离屏渲染"零件全部堆在原点"**：URDF link 名与 TF 帧名不一致（详见上文 mesh 渲染要点 3）；先看节点日志 `FM transformHasProblems(<link>)=1` 定位。
 - **RobotModel 没有 mesh（`Links` 空）**：Jazzy 必须用 `Description Source/Topic`，旧 `Robot Description:` 无效。
 - **`Could not load resource ... Unable to open file`**：mesh 路径需绝对路径或 `file://` 前缀。

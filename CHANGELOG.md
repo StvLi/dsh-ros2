@@ -6,6 +6,20 @@ All notable changes to **dsh-ros2** are documented here. Format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **`ros2_topic_echo` 的 latched 读法原来根本读不到**（第三十七轮实测）：`qosDurability:
+  "transient_local"` 只透传 `--qos-durability`，而 ros2cli 会把**没点名的那一维**落回系统默认，
+  于是订阅请求变成 **BEST_EFFORT + TRANSIENT_LOCAL**——DDS 里这一组合**匹配不到任何 publisher**
+  （transient-local 投递要求 RELIABLE）。实测（Jazzy，一个只发一帧锁存样本后保持存活的 publisher）：
+  不带 QoS 开关的 `--once` 能读到，只给 `--qos-durability transient_local` **超时**，
+  同时给 `--qos-reliability reliable` 又能读到；`ros2 topic info -v` 把等待中的读者显示为
+  `BEST_EFFORT + TRANSIENT_LOCAL`。这正是 README/skill 教给 agent 的"读锁存话题"配方，
+  于是 `/tf_static` 的排障步骤会得到一个空结果并误判为"静态边不存在"。
+  现在 `ros2_topic_echo` 在 `qosDurability: "transient_local"` 时自动补 `--qos-reliability reliable`
+  （显式给了 `qosReliability` 则以调用方为准；`volatile` 与无 QoS 参数两条路径**一字不动**——
+  后者是唯一既能读锁存、也能读普通 volatile publisher 的组合）。文档、技能表与 CHANGELOG 同步。
+
 ### Added
 
 - **bundle 能力面登记 + 挂载对账 + 启动自检**（issue #22 的剩余三项）：上一轮只做到"哪些 bundle

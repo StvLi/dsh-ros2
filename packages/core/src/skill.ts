@@ -229,7 +229,7 @@ comma-separated list: \`{topic: "/a,/b,/c"}\`.
 | --- | --- | --- |
 | **0 publishers** | nobody publishes — this is not a subscriber problem | \`ros2_node_list\`: is the publisher node running at all? (see \`ros2-bringup-recovery\`) |
 | **publishers > 0, no rate** | the process is up but not sending (waiting on input, deadlocked, crashed thread) | \`ros2_node_info\` on the publisher; \`ros2_param_list\` for configuration |
-| **healthy rate, consumer sees nothing** | almost always a **QoS mismatch**, not a broken topic | \`ros2_topic_info {verbose}\` and compare reliability/durability; \`ros2_topic_echo {qosDurability: "transient_local"}\` reads latched topics a volatile subscriber misses |
+| **healthy rate, consumer sees nothing** | almost always a **QoS mismatch**, not a broken topic | \`ros2_topic_info {verbose}\` and compare reliability/durability; \`ros2_topic_echo {qosDurability: "transient_local"}\` reads latched topics a volatile subscriber misses (the tool asks for reliable delivery too — naming only the durability makes the CLI pick BEST_EFFORT, which matches no publisher) |
 | **rate drops in and out** | intermittent load or timing | \`ros2_topic_hz\` over a longer window |
 
 ## 4. Timing semantics (the most common false alarm)
@@ -283,7 +283,7 @@ be producing it. \`tfTimeout\` widens the listen window (default 4 s).
 | symptom | usual cause | check |
 | --- | --- | --- |
 | frame absent from the list | no broadcaster for that frame | \`ros2_node_list\` / \`ros2_node_info\`: is a \`robot_state_publisher\` or static publisher running? |
-| static edge missing (e.g. \`base_link → camera_link\`) | it lives on the **latched** \`/tf_static\`, which a late or volatile subscriber never receives | re-read with \`ros2_tf_list\` (samples static) or \`ros2_topic_echo {topic: "/tf_static", qosDurability: "transient_local"}\` |
+| static edge missing (e.g. \`base_link → camera_link\`) | it lives on the **latched** \`/tf_static\`, which a late or volatile subscriber never receives | re-read with \`ros2_tf_list\` (samples static) or \`ros2_topic_echo {topic: "/tf_static", qosDurability: "transient_local"}\` (pairs reliability with the durability for you; the bare CLI \`--qos-durability\` switch alone yields BEST_EFFORT and matches nothing) |
 | frame name not in the URDF | publisher and URDF disagree on the link name | \`robot_load {name}\` for the registered body's links and root, then compare |
 | tree rooted somewhere unexpected | wrong fixed frame in the consumer (RViz), not a broken tree | compare against the profile's TF root from \`robot_load\` |
 | transform present but stale or jumping | publisher alive, timestamps lagging | \`ros2_topic_hz /tf\`; check the publishing node's load |
