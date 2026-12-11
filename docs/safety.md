@@ -61,6 +61,21 @@ REQUEST → NORMALIZE → PLAN → VALIDATE → APPROVAL → FINGERPRINT CHECK �
 | 执行中超时 | `moveit_common` 先 cancel goal 再报错（看门狗，不留失控轨迹） |
 | 监视器 CRITICAL | 锁存 `LOCKED`，仅人工解锁（`robot_safety_unlock`） |
 
+**闸门的读数用的是哪一组 QoS**（第三十七轮实测，`packages/common/tests/safety-gate.spec.ts` 钉住）：
+`safety_monitor` 把 `/safety/state` 发成 **transient-local**（锁存），所以闸门与 `robot_safety_state`
+都只用一条 `ros2 topic echo /safety/state --once`，**不带任何 QoS 开关**。这是实测出来的唯一正确
+组合——Jazzy 上，对一个"只发一帧锁存样本后保持存活"的 publisher：
+
+| CLI | 结果 | 等待中的读者 QoS |
+| --- | --- | --- |
+| `--once`（闸门用的） | **读到** | RELIABLE + TRANSIENT_LOCAL（CLI 自身默认） |
+| `--once --qos-durability transient_local` | **超时** | **BEST_EFFORT + TRANSIENT_LOCAL** ← DDS 永不匹配 |
+| `--once --qos-reliability reliable --qos-durability transient_local` | 读到 | RELIABLE + TRANSIENT_LOCAL |
+
+原因：ros2cli 会把**没点名的那一维**落回系统默认，而 BEST_EFFORT + TRANSIENT_LOCAL 是无效组合
+（锁存投递要求 RELIABLE）⇒ 显式"加固"成只给 durability 的写法会让闸门**看不见**一个还活着的
+LOCKED 监视器，再叠加默认的 `safetyStrict: 'warn'` 就是**放行**。所以：**要动这一行，先重测这张表**。
+
 **降级策略**：未注册机器人（**不传** `robot`）时校验器对未知限位**警告跳过**（
 `require_limits` 默认 false）；注册后（URDF 限位入档）即全量 fail-closed。文档与
 `robot_register` 流程均引导先注册再运动。
