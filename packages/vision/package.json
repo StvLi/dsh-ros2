@@ -26,7 +26,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run && python3 scripts/image_snapshot.py --selftest && python3 tests/vlm_node_selftest.py",
-    "build": "tsc -p tsconfig.build.json"
+    "build": "tsc -p tsconfig.build.json && node ../../scripts/stamp-build.mjs"
   },
   "engines": {
     "node": "^22.19.0 || >=24.0.0"

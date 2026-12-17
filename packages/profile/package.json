@@ -24,7 +24,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run && python3 scripts/zero_pose_semantics.py --selftest",
-    "build": "tsc -p tsconfig.build.json"
+    "build": "tsc -p tsconfig.build.json && node ../../scripts/stamp-build.mjs"
   },
   "engines": {
     "node": "^22.19.0 || >=24.0.0"
