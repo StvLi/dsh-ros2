@@ -126,3 +126,36 @@ pnpm run build   # 忘记 build 就会留下陈旧的 lib/ —— 这正是本�
 node -e "import('dsh-ros2-common').then(m=>console.log(m.listLoadedBundles()))"
 ```
 
+### `buildStale` —— 磁盘上的构建是不是仓库的构建（第三十七、三十八轮）
+
+`contentDrifted` 只比较**内存 vs 磁盘**：如果 checkout 合并后**从没重建过**，两端是同一份旧构建，
+它会报 `false` —— 对"进程在跑仓库已经没有的代码"给出清白证明（第三十七轮实测：一个 12-10 12:29
+合入的技能修复，在 12-11 15:27 启动的进程里仍不存在，而所有自动信号是绿的）。所以报告里另有
+一个**独立**的判据 `buildStale`，语义是"磁盘上的字节是不是 `src/` 现在说的东西"：
+
+| 判据 | 依据 | 判断 |
+| --- | --- | --- |
+| `buildStale` | **构建指纹**：`scripts/stamp-build.mjs` 在 `tsc` 之后把 `src/**` 的内容哈希写进 `lib/.build-stamp.json`（`{schema: 1, sourceHash}`） | 当前 `src/**` 的哈希 ≠ stamp 里的哈希 ⇒ 陈旧 |
+| 回退 | 旧构建没有 stamp（或 stamp 不可读） | 退回第三十七轮的 mtime 规则：`newest(src) > newest(lib)` |
+| 范围 | bundle 自己 + 它加载的共享库 `dsh-ros2-common` | 共享库的字节决定 bundle 的行为，构建状态同理 |
+| 不可判断 | 安装形态（没有 `src/`） | `checked: false`，字段不出现——"看不到"不是"没问题" |
+
+**为什么不看 mtime（第三十八轮修正）**：`git merge` 会重写它**没改过**的 `src/` 文件的 mtime。
+实测（本仓库）：一次只改 `dsh-ros2-maintain.md` 的合并（`054aa6f`，2026-12-11 15:46:36）把
+`packages/core/src/tools.ts` 与 `packages/common/src/bundles.ts` 的 mtime 挪到 15:46:38——
+比 15:44:13 的构建晚 2 分 25 秒——于是刚重启的进程里 `ros2_env_check` 报
+`buildStale: ["dsh-ros2-core"]`，而两处构建产物早已与源码逐字节一致。**要求一次没人需要的重建，
+就是在教操作者忽略这个信号。** 内容比对同时补上了 mtime 规则的另一个盲点：源码改了但 mtime
+被调回过去时，仍然判陈旧。
+
+`buildStale` **故意不并进 `stale`**：`stale` 的操作是**重启**（进程比磁盘旧），`buildStale` 的操作是
+**先构建**（进程与磁盘同样旧、都落后于源码）——重启不会带来修复。两条告警各说各的动作：
+
+```text
+以下 dsh-ros2 bundle 的源码与 lib/ 中的构建产物不一致：… 运行中的进程与磁盘上的构建产物都落后于源码（dsh-ros2-core（dsh-ros2-core、dsh-ros2-common））。此时 contentDrifted 会是 false（两端同样是旧构建），重启也不会带来修复——请先 `pnpm run build` 再重启。
+```
+
+`buildStale` 判据本身要求构建走过 `scripts/stamp-build.mjs`（各包的 `build` 脚本已经串上；
+`pnpm run build` 会为每个有 `src/` 的包写一份 stamp）。stamp 里**没有时间戳**：
+它被算进内容指纹，若写时间，「同样的源码重建一次」就会让每个 bundle 都看起来"内容变了"。
+

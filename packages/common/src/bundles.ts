@@ -51,7 +51,7 @@
  */
 import { createHash } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
-import { dirname, join, relative } from 'node:path'
+import { basename, dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 /** What one bundle registered in *this* process. */
@@ -101,7 +101,7 @@ export interface BundleDrift {
    */
   readonly contentDrifted?: boolean
   /**
-   * True when a source file is NEWER than every built file in `lib/`.
+   * True when the source is no longer what the last build was built from.
    *
    * Round 37 measured the blind spot this closes: `contentDrifted` compares the
    * loaded bytes with the bytes on disk, so when the checkout was never rebuilt
@@ -112,10 +112,20 @@ export interface BundleDrift {
    * 15:27 (the retrieval skill still named a tool that does not exist), while
    * every automated signal was green.
    *
+   * Round 38 made the judgement about *content* rather than mtime (see
+   * `buildFreshness`): a docs-only merge rewrites `src/` mtimes without
+   * changing a byte, and a signal that asks for a rebuild nobody needs is a
+   * signal operators learn to ignore.
+   *
    * `undefined` when it cannot be judged: an installed package ships no `src/`,
    * and that is not evidence of anything.
    */
   readonly buildStale?: boolean
+  /**
+   * Which package roots are stale when `buildStale` is true — the bundle's own
+   * root and/or a shared runtime library it loads (`dsh-ros2-common`).
+   */
+  readonly buildStalePackages?: readonly string[]
   /** Newest source / newest built mtime (ms), present only when `buildStale` is judged. */
   readonly newestSourceMs?: number
   readonly newestBuiltMs?: number
@@ -150,12 +160,13 @@ export interface BundleDriftReport {
   /** Mounted although the manifest does not declare it (e.g. an optional bundle). */
   readonly undeclared: readonly string[]
   /**
-   * Bundles whose `src/` is newer than their `lib/`: the checkout was edited
-   * after the last build, so the process AND the bytes on disk are both behind
-   * the source. `contentDrifted` cannot report this — it compares the loaded
-   * bytes with the on-disk bytes, and those agree when nobody rebuilt
+   * Bundles whose source no longer matches what the last build was built from
+   * (content, when the build wrote a stamp; mtime otherwise): the checkout was
+   * edited after the last build, so the process AND the bytes on disk are both
+   * behind the source. `contentDrifted` cannot report this — it compares the
+   * loaded bytes with the on-disk bytes, and those agree when nobody rebuilt
    * (round 37). Empty when every mounted bundle is either installed (no `src/`)
-   * or built after its newest source file.
+   * or built from its current source.
    */
   readonly buildStale: readonly string[]
 }
@@ -252,37 +263,150 @@ function newestMtimeMs(dir: string): number | null {
   return newest
 }
 
-/** What a build-staleness read concluded about one package root. */
+/** What a build-staleness read concluded about one package root (+ shared libs). */
 export interface BuildFreshness {
   /** False when the package ships no `src/` (an installed copy) — not evidence. */
   readonly checked: boolean
   readonly stale?: boolean
   readonly newestSourceMs?: number
   readonly newestBuiltMs?: number
+  /**
+   * How the judgement was made: `content` = the build's source stamp was
+   * present and compared; `mtime` = no usable stamp (a build predating it), so
+   * "some source file is newer than every built file"; `mixed` = the bundle
+   * root and its shared library were judged by different bases.
+   */
+  readonly basis?: 'content' | 'mtime' | 'mixed'
+  /** Package roots (directory names) whose source no longer matches the build. */
+  readonly stalePackages?: readonly string[]
+}
+
+/** Where `scripts/stamp-build.mjs` records the source fingerprint it built from. */
+const BUILD_STAMP_FILE = '.build-stamp.json'
+
+/**
+ * Content fingerprint of a package's `src/**` — path + bytes + separator,
+ * sha256, 32 hex characters.
+ *
+ * MUST stay identical to `sourceFingerprint()` in `scripts/stamp-build.mjs`:
+ * the build writes that value into `lib/.build-stamp.json` and this function
+ * recomputes it. `packages/common/tests/bundles.spec.ts` runs the script and
+ * then asks `buildFreshness()`, so an algorithm drift fails a test instead of
+ * quietly reporting "stale".
+ *
+ * `null` when the package ships no `src/` (installed copy) or cannot be read —
+ * "unknown", never "unchanged".
+ */
+export function sourceFingerprint(root: string): string | null {
+  const source = join(root, 'src')
+  if (!existsSync(source)) return null
+  let files: string[]
+  try {
+    files = walkFiles(root, source).sort()
+  } catch {
+    return null
+  }
+  const hash = createHash('sha256')
+  for (const label of files) {
+    hash.update(label)
+    hash.update('\0')
+    try {
+      hash.update(readFileSync(join(root, label)))
+    } catch {
+      return null
+    }
+    hash.update('\0')
+  }
+  return `sha256:${hash.digest('hex').slice(0, 32)}`
+}
+
+/** The source fingerprint the last build recorded, or null when it cannot be trusted. */
+function readBuildStamp(root: string): string | null {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(join(root, 'lib', BUILD_STAMP_FILE), 'utf8'))
+    if (typeof parsed !== 'object' || parsed === null) return null
+    const { schema, sourceHash } = parsed as { schema?: unknown; sourceHash?: unknown }
+    if (schema !== 1 || typeof sourceHash !== 'string' || sourceHash.length === 0) return null
+    return sourceHash
+  } catch {
+    return null
+  }
+}
+
+/** One package root's own `src/` vs its build. */
+interface RootFreshness {
+  readonly stale: boolean
+  readonly basis: 'content' | 'mtime'
+  readonly newestSourceMs: number
+  readonly newestBuiltMs: number
 }
 
 /**
- * Is `lib/` older than `src/`? — the question `contentDrifted` cannot answer.
+ * One root: content stamp when the build wrote one, mtime as the legacy
+ * fallback. `null` when there is no `src/`, or no build to compare against.
+ *
+ * Both bases only compare, never estimate: a stamp is the hash the build saw,
+ * so touching a file changes nothing and a source edit with a backdated mtime
+ * still counts; the fallback is the round-37 rule (`newest(src) > newest(lib)`)
+ * for builds that predate the stamp.
+ */
+function rootFreshness(root: string): RootFreshness | null {
+  const source = join(root, 'src')
+  if (!existsSync(source)) return null
+  const sourceMs = newestMtimeMs(source)
+  const builtMs = newestMtimeMs(join(root, 'lib'))
+  if (sourceMs === null || builtMs === null) return null
+  const stamp = readBuildStamp(root)
+  const current = sourceFingerprint(root)
+  if (stamp !== null && current !== null) {
+    return { stale: stamp !== current, basis: 'content', newestSourceMs: sourceMs, newestBuiltMs: builtMs }
+  }
+  return { stale: sourceMs > builtMs, basis: 'mtime', newestSourceMs: sourceMs, newestBuiltMs: builtMs }
+}
+
+/**
+ * Is the build still what the source says? — the question `contentDrifted`
+ * cannot answer, and the one round 37's mtime-only version answered wrongly.
  *
  * A checkout that was never rebuilt after a merge has `lib/` and the loaded
  * module agreeing with each other and both behind `main`, so the loaded-vs-disk
  * comparison reports `false` while the process runs code the repository no
- * longer has. Round 37 measured exactly that (see `BundleDrift.buildStale`).
- * Reading mtimes answers it without git, which matters because the process that
- * needs to know is not allowed to guess what the checkout's HEAD is.
+ * longer has (round 37 measured that, see `BundleDrift.buildStale`). The build
+ * stamp answers it by content, without git, which matters because the process
+ * that needs to know is not allowed to guess what the checkout's HEAD is.
+ *
+ * Round 38: mtime alone cannot tell "edited" from "touched". Git rewrites
+ * `src/` files during a merge that changes nothing in them (measured: a
+ * docs-only merge moved `core/src/tools.ts` 2 min 25 s past the build), so the
+ * old rule reported a stale build in a checkout that was byte-identical to the
+ * build. The stamp removed that false positive; the mtime rule survives only
+ * for builds that carried no stamp.
+ *
+ * The same question is asked of the shared runtime library the bundle loads
+ * (`dsh-ros2-common`): its bytes decide the bundle's behaviour, so its build
+ * state does too — round 30 closed exactly this gap for the content
+ * fingerprint, and leaving it open for build freshness would make a stale
+ * shared library invisible in the same way.
  */
 export function buildFreshness(packageJsonPath: string): BuildFreshness {
   const root = dirname(packageJsonPath)
-  const source = join(root, 'src')
-  if (!existsSync(source)) return { checked: false }
-  const sourceMs = newestMtimeMs(source)
-  const builtMs = newestMtimeMs(join(root, 'lib'))
-  if (sourceMs === null || builtMs === null) return { checked: false }
+  const own = rootFreshness(root)
+  if (own === null) return { checked: false }
+  const judged: { root: string; fresh: RootFreshness }[] = [{ root, fresh: own }]
+  for (const sharedRoot of sharedRuntimeRoots(packageJsonPath) ?? []) {
+    const fresh = rootFreshness(sharedRoot)
+    if (fresh !== null) judged.push({ root: sharedRoot, fresh })
+  }
+  const stalePackages = judged.filter((entry) => entry.fresh.stale).map((entry) => basename(entry.root))
+  const bases = new Set(judged.map((entry) => entry.fresh.basis))
+  const only = judged[0]?.fresh.basis ?? 'mtime'
   return {
     checked: true,
-    stale: sourceMs > builtMs,
-    newestSourceMs: sourceMs,
-    newestBuiltMs: builtMs,
+    stale: stalePackages.length > 0,
+    newestSourceMs: Math.max(...judged.map((entry) => entry.fresh.newestSourceMs)),
+    newestBuiltMs: Math.max(...judged.map((entry) => entry.fresh.newestBuiltMs)),
+    basis: bases.size === 1 ? only : 'mixed',
+    stalePackages,
   }
 }
 
@@ -346,17 +470,28 @@ function isSafePackageName(name: string): boolean {
  *     fingerprint is unknown;
  *   - files: what to hash.
  */
-function sharedRuntimeFiles(packageJsonPath: string): FingerprintFile[] | null | undefined {
+function sharedRuntimeRoots(packageJsonPath: string): string[] | null {
   const deps = readPackageAt(packageJsonPath)?.dependencies
   const declared = typeof deps === 'object' && deps !== null
     ? SHARED_RUNTIME_PACKAGES.filter((name) => (deps as Record<string, unknown>)[name] !== undefined)
     : []
-  if (declared.length === 0) return undefined
-  const files: FingerprintFile[] = []
+  if (declared.length === 0) return []
+  const roots: string[] = []
   for (const name of declared) {
     const sharedPackageJson = resolveSharedPackageJson(name, packageJsonPath)
     if (sharedPackageJson === null) return null
-    const own = packageFiles(dirname(sharedPackageJson), `${name}/`)
+    roots.push(dirname(sharedPackageJson))
+  }
+  return roots
+}
+
+function sharedRuntimeFiles(packageJsonPath: string): FingerprintFile[] | null | undefined {
+  const roots = sharedRuntimeRoots(packageJsonPath)
+  if (roots === null) return null
+  if (roots.length === 0) return undefined
+  const files: FingerprintFile[] = []
+  for (const root of roots) {
+    const own = packageFiles(root, `${basename(root)}/`)
     if (own === null) return null
     files.push(...own)
   }
@@ -491,6 +626,9 @@ export function compareBundles(
       drifted: installed !== null && installed !== bundle.version,
       ...(contentDrifted === undefined ? {} : { contentDrifted }),
       ...(build.checked && build.stale !== undefined ? { buildStale: build.stale } : {}),
+      ...(build.stalePackages === undefined || build.stalePackages.length === 0
+        ? {}
+        : { buildStalePackages: build.stalePackages }),
       ...(build.newestSourceMs === undefined ? {} : { newestSourceMs: build.newestSourceMs }),
       ...(build.newestBuiltMs === undefined ? {} : { newestBuiltMs: build.newestBuiltMs }),
     }
@@ -594,9 +732,15 @@ export function formatBundleStartupReport(report: BundleDriftReport): BundleStar
   // AGREE — both are the same build — so "restart" would not help. The action is
   // the opposite one: rebuild first.
   if (report.buildStale.length > 0) {
+    const detail = report.drift
+      .filter((d) => d.buildStale === true)
+      .map((d) => {
+        const packages = d.buildStalePackages ?? []
+        return packages.length > 0 ? `${d.name}（${packages.join('、')}）` : d.name
+      })
     warnings.push(
-      '以下 dsh-ros2 bundle 的 src/ 比 lib/ 新：这个 checkout 在最后一次构建之后被改过，' +
-      `运行中的进程与磁盘上的构建产物都落后于源码（${report.buildStale.join('、')}）。` +
+      '以下 dsh-ros2 bundle 的源码与 lib/ 中的构建产物不一致：这个 checkout 在最后一次构建之后被改过，' +
+      `运行中的进程与磁盘上的构建产物都落后于源码（${detail.join('；')}）。` +
       '此时 contentDrifted 会是 false（两端同样是旧构建），重启也不会带来修复——请先 `pnpm run build` 再重启。')
   }
   if (report.unreported.length > 0) {
