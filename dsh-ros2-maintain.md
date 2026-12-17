@@ -10307,7 +10307,7 @@ $ ros2_env_check                        # 11:36，我本轮 build 之后（活�
 | 逐包 | common 227 / core 189 / vision 64 / dsh-ros2 30 / moveit 25 / state 19 / profile 16 / safety 10 | common **234**(+7) / core 189 / vision 64 / dsh-ros2 30 / moveit **32**(+7) / state 19 / profile 16 / safety 10 |
 | 新增用例来源 | — | #132：common 7（stamp 假阳性/漏判/回退/共享库）；#134：moveit 7（目的地进提示 + 4 类拒绝 + 无参不变） |
 | `typecheck` | 10/10 | **10/10**（三条分支各自单独跑过） |
-| Python 自检 | 101 | **101 不变**（本轮未改 Python） |
+| Python 自检 | 101 | **101 不变**（本轮未改 Python；口径 = common 16 + robot_profile 38 + zero_pose 21 + image_snapshot 7 + vlm_node 19，另 sidecar 20 单独计） |
 | 撤门实测（可证伪） | F1：1 红；F2：1 红 | **F1：关掉 stamp 分支 → 3 红**；**F3：摘掉 trajectoryOut 门 → 6 红** |
 | 本地 vitest 版本 | 5.0.5（锁文件 5.1.2） | **5.0.5（锁文件 5.1.2）**——漂移未变（§5） |
 
