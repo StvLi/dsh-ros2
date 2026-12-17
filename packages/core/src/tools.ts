@@ -46,6 +46,7 @@ import {
   ensurePrivateRuntimeDir,
   getSessionRosSetup,
   resolveSetup,
+  resolveWorkingDirectory,
   shq,
   isSafePathComponent,
   bundleDriftReport,
@@ -355,7 +356,7 @@ function makeBuildTool(deps: CoreToolDeps) {
     name: 'ros2_colcon_build',
     description: 'Build a colcon workspace (optionally selected packages) as a background job. Requires approval; track progress with ros2_job_status and stop with the DSH job controls.',
     parameters: {
-      cwd: { type: 'string', default: '', description: 'Workspace root (default: plugin workspaceRoot).' },
+      cwd: { type: 'string', default: '', description: 'Workspace root (default: plugin workspaceRoot, else this process\'s cwd; the prompt names the resolved directory).' },
       packages: { type: 'string', default: '', description: 'Space-separated package names (empty = whole workspace).' },
       symlinkInstall: { type: 'boolean', default: true, description: 'Pass --symlink-install.' },
       parallel: { type: 'number', default: 4, description: 'Parallel workers (--parallel-workers).' },
@@ -363,7 +364,6 @@ function makeBuildTool(deps: CoreToolDeps) {
     output: { schema: resultSchema, render: renderResult },
     async execute(args, exec) {
       const params = args as Record<string, unknown>
-      const cwd = strOrUndefined(params.cwd)
       const packages = strOrUndefined(params.packages)
       const buildArgs = [
         'build',
@@ -373,7 +373,11 @@ function makeBuildTool(deps: CoreToolDeps) {
         String(numOrUndefined(params.parallel) ?? 4),
       ]
       const command = `colcon ${buildArgs.join(' ')}`
-      const approval = await requestApproval(deps, exec, 'ros2_colcon_build', `${command} (cwd: ${cwd ?? 'default'})`)
+      // `colcon build` writes build/install/log into `cwd`: the prompt must name
+      // the directory, not the word "default" (round 39 — the background seam
+      // did not even use workspaceRoot, so "default" was the host's cwd).
+      const cwd = resolveWorkingDirectory(strOrUndefined(params.cwd), deps.workspaceRoot)
+      const approval = await requestApproval(deps, exec, 'ros2_colcon_build', `${command}（cwd: ${cwd}）`)
       if (!approval.allowed) return deniedResult('ros2_colcon_build', command, approval.outcome)
       if (!deps.jobs) return toolError('ros2_colcon_build', command, 'JOBS_UNAVAILABLE', '后台任务服务不可用（需要 DSH jobs 支持）')
       const label = `colcon build${packages ? ` (${packages})` : ''}`
@@ -389,7 +393,7 @@ function makeBuildTool(deps: CoreToolDeps) {
           run: () => (hooks = spawnRosJob('colcon', buildArgs, {
             childEnv,
             ...seamOptionsFor(deps),
-            ...(cwd !== undefined ? { cwd } : {}),
+            cwd,
             outputLimitBytes: 16 * 1024 * 1024,
           })),
         })
@@ -442,9 +446,11 @@ function makeRosdepInstallTool(deps: CoreToolDeps) {
         ...(dryRun ? ['--simulate'] : ['-y']),
       ]
       const command = `rosdep ${installArgs.join(' ')}`
-      const approval = await requestApproval(deps, exec, 'ros2_rosdep_install', `${command}${dryRun ? ' (dry-run)' : ''} (cwd: ${strOrUndefined(params.cwd) ?? 'default'})`)
+      // `--from-paths` is resolved against cwd, so the prompt names the real one.
+      const installCwd = resolveWorkingDirectory(strOrUndefined(params.cwd), deps.workspaceRoot)
+      const approval = await requestApproval(deps, exec, 'ros2_rosdep_install', `${command}${dryRun ? ' (dry-run)' : ''}（cwd: ${installCwd}）`)
       if (!approval.allowed) return deniedResult('ros2_rosdep_install', command, approval.outcome)
-      const res = await deps.run('rosdep', installArgs, { cwd: strOrUndefined(params.cwd), timeoutMs: 120000 })
+      const res = await deps.run('rosdep', installArgs, { cwd: installCwd, timeoutMs: 120000 })
       if (!res.ok) {
         if (res.timedOut) return toolError('ros2_rosdep_install', command, 'TIMEOUT', res.error ?? 'rosdep install 超时，可重试或拆包安装')
         const value: ToolResult = {
@@ -471,7 +477,7 @@ function makeInterfaceCreateTool(deps: CoreToolDeps) {
       kind: { type: 'string', default: 'msg', description: 'msg | srv | action.' },
       name: { type: 'string', required: true, description: 'Type name in CamelCase, e.g. JointCmd.' },
       fields: { type: 'string', default: '', description: 'Field lines, one per line. srv uses a --- separator; action uses two --- (goal/result/feedback).' },
-      outputRoot: { type: 'string', default: '', description: 'Workspace src root (default: plugin workspaceRoot).' },
+      outputRoot: { type: 'string', default: '', description: 'Workspace src root (default: configured plugin workspaceRoot; if that is unset this parameter is required).' },
     },
     output: { schema: resultSchema, render: renderResult },
     async execute(args, exec) {
@@ -592,12 +598,16 @@ function makeBagRecordTool(deps: CoreToolDeps) {
       // was missing from the prompt: `cwd=/somewhere` recorded into a directory
       // the operator was never shown. `ros2_colcon_build` and
       // `ros2_rosdep_install` already append it; this is the same convention.
-      const recordCwd = strOrUndefined(params.cwd)
+      // Round 39: the default was described as "插件工作区" while the actual
+      // directory is the configured workspaceRoot or, when that is unset, the
+      // host process's cwd — so the prompt now shows the resolved directory.
+      const recordCwd = resolveWorkingDirectory(strOrUndefined(params.cwd), deps.workspaceRoot)
+      const outputIsRelative = !path.isAbsolute(output)
       const approval = await requestApproval(deps, exec, 'ros2_bag_record',
-        `${command}（写入目录：${recordCwd ?? '默认工作目录'}${recordCwd ? '' : '，output 若是相对路径则落在插件工作区'}）`)
+        `${command}（写入目录：${recordCwd}${outputIsRelative ? '；output 是相对路径，落在该目录下' : ''}）`)
       if (!approval.allowed) return deniedResult('ros2_bag_record', command, approval.outcome)
       // `ros2 bag record` runs until interrupted; our timeout is the stop signal.
-      const res = await deps.run('ros2', recordArgs, { cwd: strOrUndefined(params.cwd), timeoutMs: duration * 1000 + 3000 })
+      const res = await deps.run('ros2', recordArgs, { cwd: recordCwd, timeoutMs: duration * 1000 + 3000 })
       if (!res.ok && !res.timedOut) {
         const value: ToolResult = {
           ok: true,
@@ -928,7 +938,7 @@ function makeLaunchTool(deps: CoreToolDeps) {
       package: { type: 'string', required: true, description: 'Launch package name (e.g. lite_moveit2).' },
       launch: { type: 'string', required: true, description: 'Launch file name (e.g. demo.launch.py).' },
       args: { type: 'string', default: '', description: 'Extra arguments appended after the launch file.' },
-      cwd: { type: 'string', default: '', description: 'Working directory (default: plugin workspaceRoot).' },
+      cwd: { type: 'string', default: '', description: 'Working directory (default: plugin workspaceRoot, else this process\'s cwd; the prompt names the resolved directory).' },
     },
     output: { schema: resultSchema, render: renderResult },
     async execute(args, exec) {
@@ -944,12 +954,12 @@ function makeLaunchTool(deps: CoreToolDeps) {
       // name it, exactly as `ros2_bag_record` and `ros2_colcon_build` do.
       // Round 35 measured this gap and left it open on purpose; round 36 closes
       // it rather than leaving a known inconsistency in the same sentence.
-      const launchCwd = strOrUndefined(params.cwd)
-      const cwdShown = launchCwd === undefined
-        ? '默认工作目录（插件 workspaceRoot）'
-        : `cwd: ${String(boundToolData(launchCwd, { stringLimit: 200 }).value ?? '')}`
+      // Round 39: the claim "默认工作目录（插件 workspaceRoot）" was false — the
+      // background seam ignored workspaceRoot and used the host's cwd — so the
+      // resolved directory is named, and the same string is passed to the child.
+      const launchCwd = resolveWorkingDirectory(strOrUndefined(params.cwd), deps.workspaceRoot)
       const approval = await requestApproval(deps, exec, 'ros2_launch',
-        `将以后台任务启动 launch：${command}（${cwdShown}；持续运行，用 DSH job 控制停止）`)
+        `将以后台任务启动 launch：${command}（cwd: ${launchCwd}；持续运行，用 DSH job 控制停止）`)
       if (!approval.allowed) return deniedResult('ros2_launch', command, approval.outcome)
       if (!deps.jobs) return toolError('ros2_launch', command, 'JOBS_UNAVAILABLE', '后台任务服务不可用（需要 DSH jobs 支持）')
       const childEnv = await childEnvFor(deps)
@@ -964,7 +974,7 @@ function makeLaunchTool(deps: CoreToolDeps) {
           run: () => (hooks = spawnRosJob('ros2', launchArgs, {
             childEnv,
             ...seamOptionsFor(deps),
-            ...(launchCwd !== undefined ? { cwd: launchCwd } : {}),
+            cwd: launchCwd,
             outputLimitBytes: 16 * 1024 * 1024,
           })),
         })
@@ -1333,7 +1343,7 @@ export function createRos2Tools(deps: ToolDeps) {
       description: 'List packages in a colcon workspace (`colcon list`). Use cwd to point at the workspace root.',
       bin: 'colcon',
       parameters: {
-        cwd: { type: 'string', default: '', description: 'Workspace root directory (defaults to plugin workspaceRoot).' },
+        cwd: { type: 'string', default: '', description: 'Workspace root directory (default: plugin workspaceRoot, else this process\'s cwd).' },
       },
       buildArgs: () => ['list'],
       runOpts: (params) => ({ cwd: strOrUndefined(params.cwd) }),
