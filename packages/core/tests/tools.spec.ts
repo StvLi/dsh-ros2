@@ -1727,6 +1727,31 @@ describe('ros2_workspace', () => {
       rmSync(dir, { recursive: true, force: true })
     }
   })
+  it('use resolves a relative workspace path once, so the stored prefix cannot depend on a later cwd', async () => {
+    // Round 39: the prefix `source <path> && ` is re-executed inside every
+    // later `bash -lc`, each in its own cwd. A relative workspace path used to
+    // be stored verbatim, so it named a different file (or none) depending on
+    // which tool ran next.
+    const dir = makeWorkspaceFixture('dsh-ws-relative-')
+    const reasons: string[] = []
+    try {
+      const relative = path.relative(process.cwd(), dir)
+      const run = makeRun(() => ({ stdout: '' }))
+      const t = tool2('ros2_workspace', run, async (req: unknown) => {
+        reasons.push(String((req as { reason?: string }).reason ?? ''))
+        return 'allowed-once'
+      })
+      const out = (await t.execute({ action: 'use', path: relative }, execStub)) as ToolResult
+      expect(out.ok).toBe(true)
+      expect((out.data as { sessionRosSetup: string }).sessionRosSetup).toBe(`source '${dir}/install/setup.bash' && `)
+      // …and the prompt named that resolved file, not the relative string.
+      expect(reasons[0]).toContain(`${dir}/install/setup.bash`)
+      expect(reasons[0]).not.toContain(`source ${relative}`)
+    } finally {
+      setSessionRosSetup(null)
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('ros2_interface_create — atomic create', () => {
