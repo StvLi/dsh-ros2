@@ -43,7 +43,9 @@ the SRDF/URDF exactly or planning fails for a reason that looks unrelated.
 ## 3. Plan without moving
 
 \`moveit_move {mode, group, planOnly: true, trajectoryOut: "<path>"}\` plans and
-saves a trajectory, and never executes. Five modes behind the one tool:
+saves a trajectory, and never executes. \`trajectoryOut\` must end with \`.json\`:
+a relative name lands in the plan directory (a path outside it is written only
+after approval, and the prompt names it). Five modes behind the one tool:
 
 | mode | argument | meaning |
 | --- | --- | --- |

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { createRos2Tools } from '../src/tools.js'
 import { type RunFn, type ToolResult, type RosResult } from 'dsh-ros2-common'
-import { mkdtemp, open, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, open, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -352,6 +352,128 @@ describe('moveit_discover / moveit_status / moveit_move', () => {
     if (!t) throw new Error('not registered')
     const out = (await t.execute({ mode: 'joint_abs', group: 'right_arm', joints: 'a:=0.1', srdf: '/x.srdf', planOnly: true }, execStub)) as ToolResult
     expect(out.ok).toBe(true)
+  })
+
+  /**
+   * `planOnly` + `trajectoryOut` (round 38).
+   *
+   * The helper writes the planned trajectory with `open(args.out, 'w')` — a
+   * caller-chosen path — while the approval prompt said only "仅规划，不执行":
+   * the operator approved a plan and an arbitrary file could be created or
+   * overwritten, with no extension, symlink or containment check. The
+   * destination is now decided before the prompt (same policy as the capture
+   * tools) and named in it.
+   */
+  describe('trajectoryOut names and gates its destination (round 38)', () => {
+    /** Pin $TMPDIR so the tool's plan dir is inside this test's sandbox. */
+    async function withTmpDir<T>(fn: (tmp: string) => Promise<T>): Promise<T> {
+      const saved = process.env.TMPDIR
+      const tmp = await mkdtemp(path.join(os.tmpdir(), 'dsh-moveit-trajectoryout-'))
+      process.env.TMPDIR = tmp
+      try {
+        return await fn(tmp)
+      } finally {
+        if (saved === undefined) delete process.env.TMPDIR
+        else process.env.TMPDIR = saved
+        await rm(tmp, { recursive: true, force: true })
+      }
+    }
+
+    async function planOnlyWith(
+      args: Record<string, unknown>,
+    ): Promise<{ result: ToolResult; reasons: string[]; calls: string[][] }> {
+      const reasons: string[] = []
+      const calls: string[][] = []
+      const run = makeRun((_bin, argv) => {
+        calls.push(argv)
+        return { stdout: JSON.stringify({ ok: true, planned: true, executed: false, mode: 'joint_abs' }) }
+      })
+      const approval = async (req: { reason?: string }) => {
+        reasons.push(String(req?.reason ?? ''))
+        return 'allowed-once'
+      }
+      const t = createRos2Tools({ run, approval, safetyStrict: 'reject' }).find((x) => x.name === 'moveit_move')
+      if (!t) throw new Error('not registered')
+      const result = (await t.execute(
+        { mode: 'joint_abs', group: 'right_arm', joints: 'a:=0.1', srdf: '/x.srdf', planOnly: true, ...args },
+        execStub,
+      )) as ToolResult
+      return { result, reasons, calls }
+    }
+
+    it('names an absolute destination outside the plan directory in the prompt', async () => {
+      await withTmpDir(async (tmp) => {
+        const outside = path.join(tmp, 'elsewhere', 'plan.json')
+        await mkdir(path.dirname(outside), { recursive: true })
+        const { result, reasons, calls } = await planOnlyWith({ trajectoryOut: outside })
+        expect(result.ok).toBe(true)
+        expect(reasons).toHaveLength(1)
+        expect(reasons[0]).toContain(outside)
+        expect(reasons[0]).toContain('之外的路径')
+        const helper = calls.find((argv) => argv.some((a) => a.endsWith('moveit_move.py')))
+        expect(helper?.[helper.indexOf('--out') + 1]).toBe(outside)
+      })
+    })
+
+    it('lands a relative name in the plan directory and says so', async () => {
+      await withTmpDir(async (tmp) => {
+        const { result, reasons } = await planOnlyWith({ trajectoryOut: 'plan-now.json' })
+        expect(result.ok).toBe(true)
+        const expected = path.join(tmp, 'dsh-ros2-moveit', 'plan-now.json')
+        expect(reasons[0]).toContain(expected)
+        expect(reasons[0]).not.toContain('之外的路径')
+      })
+    })
+
+    it('refuses a relative name that climbs out — before asking for approval', async () => {
+      await withTmpDir(async () => {
+        const { result, reasons, calls } = await planOnlyWith({ trajectoryOut: '../escape.json' })
+        expect(result.ok).toBe(false)
+        expect(result.error?.code).toBe('OUTPUT_TRAVERSAL')
+        expect(reasons).toHaveLength(0)
+        expect(calls).toHaveLength(0)
+      })
+    })
+
+    it('requires a .json extension instead of overwriting some other file', async () => {
+      await withTmpDir(async (tmp) => {
+        const target = path.join(tmp, 'not-a-trajectory.txt')
+        const { result, reasons } = await planOnlyWith({ trajectoryOut: target })
+        expect(result.ok).toBe(false)
+        expect(result.error?.code).toBe('OUTPUT_WRONG_EXTENSION')
+        expect(result.error?.message).toContain('轨迹 JSON')
+        expect(reasons).toHaveLength(0)
+      })
+    })
+
+    it('refuses a symlink destination', async () => {
+      await withTmpDir(async (tmp) => {
+        const planDir = path.join(tmp, 'dsh-ros2-moveit')
+        await mkdir(planDir, { recursive: true, mode: 0o700 })
+        await symlink(path.join(tmp, 'somewhere-else.json'), path.join(planDir, 'link.json'))
+        const { result } = await planOnlyWith({ trajectoryOut: 'link.json' })
+        expect(result.ok).toBe(false)
+        expect(result.error?.code).toBe('OUTPUT_SYMLINK')
+      })
+    })
+
+    it('refuses a directory at the destination', async () => {
+      await withTmpDir(async (tmp) => {
+        const planDir = path.join(tmp, 'dsh-ros2-moveit')
+        await mkdir(path.join(planDir, 'dir.json'), { recursive: true, mode: 0o700 })
+        const { result } = await planOnlyWith({ trajectoryOut: 'dir.json' })
+        expect(result.ok).toBe(false)
+        expect(result.error?.code).toBe('OUTPUT_NOT_REGULAR_FILE')
+      })
+    })
+
+    it('leaves the prompt unchanged when no trajectoryOut is given', async () => {
+      await withTmpDir(async () => {
+        const { result, reasons } = await planOnlyWith({})
+        expect(result.ok).toBe(true)
+        expect(reasons[0]).not.toContain('规划轨迹将写入')
+      })
+    })
   })
 
   // A NAMED robot whose profile cannot be read must not collapse into "no

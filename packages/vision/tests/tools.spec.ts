@@ -71,7 +71,7 @@ describe('ros2_image_snapshot (decoupled, no custom package)', () => {
   it('refuses an output path that is not a JPEG name', async () => {
     const out = await call('ros2_image_snapshot', makeRun(() => ({ stdout: 'SHOULD NOT RUN' })), { output: '/tmp/notes.txt' })
     expect(out.ok).toBe(false)
-    expect(out.error?.code).toBe('OUTPUT_NOT_IMAGE')
+    expect(out.error?.code).toBe('OUTPUT_WRONG_EXTENSION')
   })
 
   it('requires approval for a destination outside the capture directory', async () => {

@@ -462,7 +462,7 @@ describe('L3 visualization tools', () => {
     const { deps } = visualDeps()
     const out = (await tool(deps, 'ros2_screenshot').execute({ output: '/tmp/notes.html' }, execStub)) as ToolResult
     expect(out.ok).toBe(false)
-    expect(out.error?.code).toBe('OUTPUT_NOT_IMAGE')
+    expect(out.error?.code).toBe('OUTPUT_WRONG_EXTENSION')
   })
 
   it('ros2_screenshot needs approval for a destination outside the screenshot dir', async () => {

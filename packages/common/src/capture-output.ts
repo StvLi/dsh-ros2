@@ -1,5 +1,5 @@
 /**
- * Where may a capture be WRITTEN?
+ * Where may a tool-chosen file be WRITTEN?
  *
  * Three tools save an image to a caller-chosen `output`:
  * `ros2_screenshot` and `ros2_gui_observe` (PNG, X11) and
@@ -34,6 +34,15 @@
  *   parent / wrong extension  -> refused outright (an approval cannot make a
  *                                symlink a safe destination: the link can be
  *                                swapped after the check)
+ *
+ * Round 38: the same policy is asked of the fourth caller-chosen file write that
+ * had none — `moveit_move {planOnly: true, trajectoryOut: <path>}`. Its approval
+ * prompt named only the planning ("仅规划，不执行"), never the file the helper
+ * then opened with `open(path, 'w')`: a caller-approved "plan only" could
+ * create or overwrite any path the agent could write, with no extension,
+ * symlink or containment check. The prompt now names the destination and the
+ * checks below apply unchanged (`kind` / `dirLabel` only make the refusal
+ * message honest — "图片" would be a lie about a trajectory JSON).
  */
 import { lstat, realpath } from 'node:fs/promises'
 import path from 'node:path'
@@ -43,6 +52,10 @@ export interface CaptureOutputOptions {
   captureDir: string
   /** Extensions the bytes being written can honestly carry, lowercase ('.png'). */
   extensions: string[]
+  /** What those bytes are, for refusal messages ("图片" by default, "轨迹 JSON" for moveit). */
+  kind?: string
+  /** How `captureDir` is called in refusal messages ("截图目录" by default). */
+  dirLabel?: string
 }
 
 export type CaptureOutputDecision =
@@ -73,9 +86,11 @@ export async function assessCaptureOutput(
   output: string | undefined,
   opts: CaptureOutputOptions,
 ): Promise<CaptureOutputDecision> {
+  const kind = opts.kind ?? '图片'
+  const dirLabel = opts.dirLabel ?? '截图目录'
   const raw = (output ?? '').trim()
   if (raw.length === 0) {
-    return { ok: false, code: 'OUTPUT_EMPTY', reason: '输出路径为空：请给出文件名（相对截图目录）或绝对路径' }
+    return { ok: false, code: 'OUTPUT_EMPTY', reason: `输出路径为空：请给出文件名（相对${dirLabel}）或绝对路径` }
   }
 
   const captureDir = path.resolve(opts.captureDir)
@@ -90,7 +105,7 @@ export async function assessCaptureOutput(
     return {
       ok: false,
       code: 'OUTPUT_TRAVERSAL',
-      reason: `相对文件名不得离开截图目录 ${captureDir}（解析为 ${target}）；写到别处请给绝对路径（需要审批）`,
+      reason: `相对文件名不得离开${dirLabel} ${captureDir}（解析为 ${target}）；写到别处请给绝对路径（需要审批）`,
     }
   }
 
@@ -98,8 +113,8 @@ export async function assessCaptureOutput(
   if (!opts.extensions.includes(ext)) {
     return {
       ok: false,
-      code: 'OUTPUT_NOT_IMAGE',
-      reason: `输出路径必须以 ${opts.extensions.join(' / ')} 结尾（实际 ${ext || '无扩展名'}）：本工具写入的是图片字节，不能覆盖别的文件`,
+      code: 'OUTPUT_WRONG_EXTENSION',
+      reason: `输出路径必须以 ${opts.extensions.join(' / ')} 结尾（实际 ${ext || '无扩展名'}）：本工具写入的是${kind}，不能覆盖别的文件`,
     }
   }
 
@@ -118,7 +133,7 @@ export async function assessCaptureOutput(
     return { ok: false, code: 'OUTPUT_SYMLINK', reason: `输出路径是符号链接（${target}）：链接目标可以被换掉，请直接给真实路径` }
   }
   if (existing && !existing.isFile()) {
-    return { ok: false, code: 'OUTPUT_NOT_REGULAR_FILE', reason: `输出路径不是常规文件（${target}）：目录 / 设备 / FIFO 不能作为图片目标` }
+    return { ok: false, code: 'OUTPUT_NOT_REGULAR_FILE', reason: `输出路径不是常规文件（${target}）：目录 / 设备 / FIFO 不能作为写入目标` }
   }
   if (existing && existing.nlink > 1) {
     return {
@@ -133,7 +148,7 @@ export async function assessCaptureOutput(
   try {
     realParent = await realpath(parent)
   } catch {
-    return { ok: false, code: 'OUTPUT_PARENT_MISSING', reason: `输出目录不存在（${parent}）：截图工具不会替你创建任意路径，请先建好目录或改到截图目录内` }
+    return { ok: false, code: 'OUTPUT_PARENT_MISSING', reason: `输出目录不存在（${parent}）：工具不会替你创建任意路径，请先建好目录或改到${dirLabel}内` }
   }
   let realDir: string | undefined
   try {

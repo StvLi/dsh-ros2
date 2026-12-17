@@ -72,7 +72,7 @@ describe('assessCaptureOutput', () => {
         const verdict = await assessCaptureOutput(path.join(dir, name), { captureDir: dir, extensions: PNG })
         expect(verdict.ok).toBe(false)
         if (verdict.ok) continue
-        expect(verdict.code).toBe('OUTPUT_NOT_IMAGE')
+        expect(verdict.code).toBe('OUTPUT_WRONG_EXTENSION')
       }
     } finally {
       await rm(dir, { recursive: true, force: true })
