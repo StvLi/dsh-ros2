@@ -294,12 +294,12 @@ dsh-phoenix 已在 web profile 安装并生效：
 | **jobs 通道只补了字符判据，体积没有**（第三十轮 F4） | `readOutput()` 剥掉控制/方向字符并附 `ingress:` 说明，但**体积仍是 `outputLimitBytes`（8 MiB）**——构建日志本来就长，且 harness 有自己的 spill 上限。 | 有意。若哪天要做体积收口，得先在 harness 侧确认 spill 的判据，否则会在"我们能看见的最后一个位置"制造假边界。 |
 | **`envNote` 在任务 / 启动探针上下文里仍然丢失**（第三十轮 F3 的边界） | 新通道是 `AsyncLocalStorage` 的"工具调用上下文"；`spawnJob` 的 job 与启动探针不在其中，那里的说明照旧无处可去。 | 有意（不给 job 通道再造一个诊断面）。真要做，应在 jobs 通道上单独设计，而不是复用工具结果的 warnings。 |
 | **验收判据在受限 bash 沙箱里可能根本执行不了**（第三十轮新增，**第三十三轮补充一条反例**） | 本会话的 bash 跑在 `bwrap --unshare-pid --tmpfs /tmp` 下（`/` 只读、`/tmp` 私有）⇒ 宿主 PID 与宿主 `/tmp` 都不可见，§34.11 的 F2/F3 两条（`chmod` + `ls -ld`）**无法在活进程复测**。**但"读不到"并不总是沙箱的结论**：第三十二轮写"journalctl 返回空"，第三十三轮在**同一个沙箱**里读到了完整 journal（§38.3.1 的六行就是它给的），`/run/user/1000/bus` 也能连。 | 写"实测"前先判一次**本会话能不能测**；不可测就写明边界。反过来也成立：**判"不能测"同样要给证据**（一条空输出不等于"沙箱禁止"）。 |
-| **审批提示与执行内容可能不是同一件事**（第三十五轮修掉四处，**结构仍在**） | `requestApproval(…, reason)` 的提示是**手写散文**，执行用**另一组变量**，中间没有机制保证一致；`ingress` 判据只盖工具结果，**不盖审批提示**（它在 approval 服务里进 UI 与会话日志）。第三十五轮实测四处不一致并全部改成"从执行值生成"（`ros2_install` 的 installer、`ros2_topic_pub` 的消息体、`ros2_bag_record` 的 cwd、`robot_register` 的 `--dir`）。 | **新增审批点时，提示必须由执行值拼出来**，用户可控字符串要过 `boundToolData`；写成常量就是在赌下一轮它还准。`ros2_launch` 的 `cwd` 是**已知的一处未收**（§40.12 第 3 条）。 |
+| **审批提示与执行内容可能不是同一件事**（第三十五轮修掉四处，**结构仍在**；第三十六轮加了收口点，第三十八轮又抓到一处） | `requestApproval(…, reason)` 的提示是**手写散文**，执行用**另一组变量**，中间没有机制保证一致；`ingress` 判据只盖工具结果，**不盖审批提示**（它在 approval 服务里进 UI 与会话日志）。第三十五轮实测四处不一致并全部改成"从执行值生成"（`ros2_install` 的 installer、`ros2_topic_pub` 的消息体、`ros2_bag_record` 的 cwd、`robot_register` 的 `--dir`）；第三十六轮把**体积/字符**收口点放进 `requestApproval`（`judgeApprovalPrompt`）；第三十六轮补了 `ros2_launch` 的 `cwd`。**第三十八轮**又抓到一处"提示没提的写入"：`moveit_move {planOnly, trajectoryOut}` 让 helper `open(args.out,'w')` 写任意路径，而提示只说"仅规划，不执行"（已修：目的地过 `assessCaptureOutput` 并写进提示）。 | **新增审批点时，提示必须由执行值拼出来**，用户可控字符串要过 `boundToolData`；写成常量就是在赌下一轮它还准。**任何被写出的宿主文件都要在提示里点名**，并且过一门（相对名受限、扩展名、符号链接/目录/硬链接）。 |
 | **`engines` 与 `@types/node` 声明值必须同句**（第三十五轮，机制已对齐） | 规则 C 写"声明值 = `engines` 下界"，但 `dependabot.yml` 的 `ignore` 只挡 major，于是声明的类型下界每周被 patch 抬高一格（实测 #119，无 advisory 支撑）。第三十五轮把 `ignore` 收紧到 major+minor+patch，并改正策略文档里"允许 22.x 内 patch/minor"那句自相矛盾的话。 | 若下一轮又看到 `@types/node` 的版本 PR，说明 #122 没生效（可证伪）。`engines` 动时**手工**改那一行。 |
 | **本地 vitest 5.0.5 vs 锁文件 5.1.2**（第三十五轮更新，原 5.1.0） | 本机 `node_modules` 是旧 pnpm 配置留下的 5.0.5；沙箱里 `pnpm install` 直接 `ERR_SQLITE_ERROR unable to open database file`（进不了 store 的 sqlite）⇒ 无法把本地对齐到锁文件。`#120` 把锁文件推到 5.1.2 之后，漂移**变大**了一格。 | 继续用 `--config.verify-deps-before-run=false` 跑本地脚本，并如实标注"本地版本 ≠ 锁文件"；干净 checkout / CI 上没有这个问题。 |
 | **活进程与磁盘的差只能靠 `contentDrifted` 读**（第三十五轮复核） | 第三十四轮说的"重启通道断"仍然成立：本会话 `systemctl --user` 连不上总线、`busctl --user` 可以。**2026-12-09 有两次外部重启**（20:05:15 / 20:09:59，`generation` 仍是 40 ⇒ 不是 phoenix 干的），于是第三十四轮的修复被验收；而本轮自己的三处修复 build 于 20:21，**没有**进那一代。 | 任何"已落地"结论必须以 `ros2_env_check` 的 `contentDrifted: false` **加**行为指纹为前置；`busctl --user call … RestartUnit ss dsh-web.service replace` 是唯一已证明可派发的通道。 |
-| **`contentDrifted` 的边界：它不回答"磁盘 = 仓库吗"**（第三十七轮新增） | 它比较"进程加载的字节"与"磁盘上的字节"；一次**没重新构建**的 checkout 里两端是同一份旧构建 ⇒ 它报 `false`，而进程与磁盘都落后于源码。第三十三轮把它称作"这条循环唯一说真话的信号"，本轮实测已证明这句需要一个补充：**它只在"有人构建过"的前提下说真话**。 | 判据用 `ros2_env_check.bundles.buildStale`（`buildFreshness()`：`src/**` 最新 mtime > `lib/**` 最新 mtime）。两个问题两条动作：`contentDrifted` 真 ⇒ 重启；`buildStale` 真 ⇒ 先 `pnpm run build`。 |
-| **`buildStale` 在安装形态下不判**（第三十七轮新增） | npm 安装的包没有 `src/` ⇒ `checked: false`。这在本机 checkout 场景够用，但对"安装后手工改 `lib/`"这一类**没有**判据；另外它依赖 mtime，一次 `git checkout` / `cp -r` 保留旧时间戳的复制会让它看不到差异。 | 要真正收口得让构建产物写死 commit/构建时间戳（新设计）。在此之前，**mtime 是启发式，不是证明**。 |
+| **`contentDrifted` 的边界：它不回答"磁盘 = 仓库吗"**（第三十七轮新增，**第三十八轮把判据换成内容**） | 它比较"进程加载的字节"与"磁盘上的字节"；一次**没重新构建**的 checkout 里两端是同一份旧构建 ⇒ 它报 `false`，而进程与磁盘都落后于源码。第三十三轮把它称作"这条循环唯一说真话的信号"，第三十七轮实测已证明这句需要一个补充：**它只在"有人构建过"的前提下说真话**。 | 判据用 `ros2_env_check.bundles.buildStale`（`buildFreshness()`）。**第三十八轮起它是内容判据**：`scripts/stamp-build.mjs` 在 `tsc` 之后把 `src/**` 的哈希写进 `lib/.build-stamp.json`，比较当前 `src/**` 的哈希；旧构建没有 stamp 才退回 mtime 规则。两个问题两条动作：`contentDrifted` 真 ⇒ 重启；`buildStale` 真 ⇒ 先 `pnpm run build`。 |
+| **`buildStale` 在安装形态下不判**（第三十七轮新增；第三十八轮换内容 stamp 后边界不变） | npm 安装的包没有 `src/` ⇒ `checked: false`。这在本机 checkout 场景够用，但对"安装后手工改 `lib/`"这一类**没有**判据。**第三十八轮的教训**：mtime 不但漏判（`cp -r` 保留旧时间戳），还会**误判**——一次只改文档的 `git merge` 会重写没改过的 `src/` 文件的 mtime，实测让刚重启的进程报 `buildStale: ["dsh-ros2-core"]`，而构建产物与源码逐字节一致。内容 stamp 关掉了这个假阳性，也顺手关掉了"改了内容但 mtime 被调回过去"的漏判。 | 安装形态要收口得让构建产物写死 commit/构建时间戳（新设计）。凡引用 `buildStale` 的地方，记得它只在有 `src/` 的 checkout 里可判。 |
 | **ros2cli 的 QoS：点名一维，另一维落回系统默认**（第三十七轮新增，平台行为） | 实测（Jazzy）`ros2 topic echo` 不带任何 QoS 开关时**能**读锁存话题（也**能**读普通 volatile publisher），而只给 `--qos-durability transient_local` 会变成 `BEST_EFFORT + TRANSIENT_LOCAL`——**永不匹配**（锁存投递要求 RELIABLE）。同一个坑已经出现在两个地方：`ros2_topic_echo`（本轮已修：transient_local 时自动补 reliable）与运动闸门的读者（本轮**不改**，改成显式反而会弄瞎闸门）。 | 任何"显式指定 QoS 更安全"的直觉都要先测；`packages/common/tests/safety-gate.spec.ts` 已把闸门的 argv 钉住。 |
 | 审计 JSONL（§18） | 仍**未做**（`docs/safety.md` §4 仍如实写着"本版未做"） | 晚批独立项，不影响边界 |
 
@@ -308,33 +308,41 @@ dsh-phoenix 已在 web profile 安装并生效：
 ## 6. 下次维护建议动作
 
 > 本节每轮整段重写（历史建议留在各轮的 §<轮次> 里，不在这里堆）。
-> **2026-12-11（第三十七轮）版本：**
+> **2026-12-17（第三十八轮）版本：**
 
 0. **先读三样东西，别先读代码**：`journalctl --user -u dsh-web | tail`（进程换过没、是谁换的）、
    `~/tmp/dsh-phoenix-state.json`（`generation` / `lifecycleState`），然后 `ros2_env_check`。
-   **它现在回答两个不同的问题，别混**：`contentDrifted: true` ⇒ 磁盘 ≠ 内存 ⇒ **重启**；
-   `bundles.buildStale` 非空 ⇒ src 比 lib 新（磁盘 = 内存，两者都落后于源码）⇒ **先 `pnpm run build` 再重启**。
+   **两个信号两条动作，别混**：`contentDrifted: true` ⇒ 磁盘 ≠ 内存 ⇒ **重启**；
+   `bundles.buildStale` 非空 ⇒ 源码与最后一次构建的内容不一致（磁盘 = 内存，两者都落后于源码）⇒
+   **先 `pnpm run build` 再重启**。`buildStale` 现在是**内容**判据（`lib/.build-stamp.json`），`touch`
+   或一次只改文档的 merge 不再触发它——若它又报了，先看 `src/**` 是不是真的与 stamp 不同。
    顺序永远是**构建 → 重启 → 读行为指纹**。
-1. **闭环 §42.11 第 1 条**（本轮 F1/F2 与第三十六轮的两处修复都还没进活进程）：三条**行为指纹**——
-   `ros2_topic_echo` 的 `command` 里有没有 `--qos-reliability reliable`；`skill robot-retrieval` 写的是
-   `moveit_move {mode: "pose_abs"}` 还是 `moveit_move_to_pose`；`ros2_env_check` 是否 6/6
-   `contentDrifted: false` + `buildStale: []`。**在这三条测到之前，"已修"只能写成"已进 main 与 lib"。**
+1. **闭环 §43.11 第 1 条**（本轮三处修复只到 main 与 lib，活进程仍是 11:06:02 那一代构建）：
+   重启后的**行为指纹**三条——`ros2_env_check` 6/6 `contentDrifted: false` 且 `buildStale: []`
+   （字段里 `basis` 已是 `content`）；`skill robot-motion-control` 的 §3 写着 `trajectoryOut must end with .json`；
+   `moveit_move {planOnly:true, trajectoryOut: …}` 的审批提示出现 `规划轨迹将写入`（这条要真审批）。
+   **在这三条测到之前，"已修"只能写成"已进 main 与 lib"。**
 2. **§42.11 第 3 条（= §40.12 第 2 条）主动申请一次真审批**：`robot_safety_start` 的失败措辞与后台任务结果里的
-   `pid`。这两条已经躺了两轮，绕开它们就是让它再躺一轮。
-3. **§42.11 第 4 条**：第三十六轮那条"扫整个审批面"的用例只覆盖 `core`。把
-   `approval-prompt` 的扫描搬成**跨包**用例（profile / moveit / safety / vision），否则"证明性质成立"的那次扫描
-   仍然只跑了 1/5 的表面。
-4. **"重启不是修复的同义词"要写进每轮的验收线**（本轮 F0）：任何"已上线"必须由**行为指纹**支撑
-   （`command` 字段、技能文本、真实的 `/safety/state` 读数），不能由"我发了重启请求"或"进程换过了"支撑。
-5. **通道清单换个问法（第三十五轮 §6 第 6 条的接力）**：本轮问的是"**这个修复真的在这种子里吗**"，
-   答案是否定的（F0）。还没被这样问完的面：`docs/safety.md` §3 表格剩下的两行——
-   "**校验器不可用 / 输出异常 ⇒ `VALIDATION_FAILED`**"与"**控制器不在线 ⇒ `CONTROLLER_NOT_READY`**"——
-   两行都还是**承诺**，没有实测（本轮只实测了闸门那一行，见 §42.5）。
-6. **对外邀约 #125 仍是 deferred**：前置条件是"先做一次 dsh-ros2 深度更新"，第三十六/三十七轮都是修复，
-   **没有满足**。看到它时不要关、不要重判，仍按 §6 第 8 条（旧版）**在会话结论里显式上报**。
-7. **探针只能证明它自己那一半**：本轮的例外很有说明性——`node` 探针 + 真实 `ros2` CLI 能证明"CLI 层的判定"
-   （§42.5 的矩阵），但"活进程里的工具怎么拼 argv"只能靠 `command` 字段这类**行为指纹**。
-   审批（要人）、GUI 渲染（沙箱无 GLX）、后台任务（要审批）这三类照旧只能在真装置里验收。
+   `pid`。这两条已经**躺了三轮**（§37.9/§39.12/§40.12/§42.11 都在提）——绕开它们就是让它再躺一轮。
+3. **§42.11 第 4 条仍未做**：第三十六轮那条"扫整个审批面"的用例只覆盖 `core`（1/5 表面）。
+   本轮评估后没做，原因是**每包的夹具不同**：`robot_safety_start` 的审批在 profile 解析**之后**才到
+   （没有档案根本到不了门），`robot_register` 也先校验 `--dir`；一个通用的"塞对抗串"扫描会在这些前置拒绝上
+   空转。要补得给 profile/safety 各造一份临时档案夹具，而不是把 core 的循环搬过去。
+4. **下一个问句（本轮验证过的招式）**：本轮问的是"**工具写出的每个宿主文件，审批提示点名了吗？**"
+   —— 抓到 `trajectoryOut`。这条问法还没问完的面：`ros2_colcon_build` / `ros2_workspace` / `ros2_gui_start`
+   的 `params` 里那些**传给外部程序**的路径（它们各自有自己的写入，提示只说"构建"）；以及
+   `ros2_install` 的 `--dir` / PTY 会话目录在**提示里**是否都出现（第三十五轮只改了 installer 一项）。
+5. **`assessCaptureOutput` 现在是 4 个工具共用的写入门**（三个图片工具 + `moveit_move trajectoryOut`）：
+   再加一个"写文件"的工具时**先用它**，别自己再写一个 `path.isAbsolute ? … : …`——这正是第二十五轮那个洞的形状。
+6. **对外邀约 #125 仍是 deferred**（**#101 也还在面板上**，本轮给它加了 `outreach` 标签并在下面留言指向 #125）：
+   前置条件是"先做一次 dsh-ros2 深度更新"，第三十六/三十七/三十八轮都是修复，**没有满足**。
+   看到它们时不要关、不要重判，**在会话结论里显式上报**（§6 第 8 条旧版）。
+7. **本地 pnpm 的绕法（本轮新证）**：`pnpm install --lockfile-only --store-dir /home/stvli/Desktop/embody_agent_ws/.pnpm-store --registry https://registry.npmjs.org/`
+   实测可用（默认 store 在沙箱外 ⇒ `ERR_SQLITE_ERROR`）。本地跑脚本仍用 `--config.verify-deps-before-run=false`；
+   本地 vitest 仍是 5.0.5、锁文件 5.1.2（§5）。
+8. **沙箱里 `systemd-run --user` 起不来这条没变**：本轮活进程之所以是新的，是因为**宿主在 11:05:59 重启过**
+   （不是 phoenix；`generation` 仍 41）。phoenix 自己的测试 41 条全绿，但 restart 面仍只在
+   `busctl --user call … RestartUnit ss dsh-web.service replace` 上可用。
 
 
 ## 7. 本次维护记录（时间线）
@@ -10086,3 +10094,261 @@ $ skill robot-retrieval                                                         
    本地一律用 `--config.verify-deps-before-run=false`。
 6. **`contentDrifted` 的边界已写进 §5**：它只回答"磁盘 ≠ 内存"，**不回答**"磁盘 = 仓库"（读 `buildStale`）。
    下一轮引用它时别再当作"代码是最新的"的证据。
+
+---
+
+## 43. 第三十八轮维护（2026-12-17 11:06 CST / UTC 03:06）
+
+> **2 open issue（#101 + #125，同一条对外邀约）→ step 2 复核（仍是"合理但动作在仓库外、维护者已 defer"）→
+> step 5 安全扫描**：prod 图干净，但 `audit:dev-high` 报出 **1 条 critical**（vite，GHSA-p4f5-76q4-ffq7，已修）
+> → 本轮三个 PR（#132/#133/#134）全部 5/5 绿后合入。
+> **本轮三件事**：F1 = 第三十七轮自己加的 `buildStale` 是**假阳性**（只改文档的 merge 就让它响）；
+> F2 = vite critical（dev-only，floor 抬到 `^7.3.8`）；F3 = "执行面 × 审批面"第 10 次对照，
+> 抓到 `moveit_move {planOnly, trajectoryOut}` **写入面既没进提示也没过门**。用例 **580 → 594**（+14）。
+
+### 43.1 起点与收工读数
+
+```text
+$ journalctl --user -u dsh-web --no-pager
+Dec 17 10:49:30  systemd: Stopping dsh-web.service …
+Dec 17 10:49:32  systemd: Stopped dsh-web.service (Consumed 1h 7min CPU, 882.6M peak)
+-- Boot 8e96ee7b… --
+Dec 17 11:05:59  systemd: Started dsh-web.service
+Dec 17 11:06:02  dsh[1891]: [dsh-phoenix] loaded (graceful restart + client reconnect + lifecycle)
+Dec 17 11:06:08  dsh[1891]: dsh web: http://127.0.0.1:3080/?token=…
+```
+
+- **宿主在 10:49–11:05 之间重启过**（systemd 的 `Stopping/Stopped` + `-- Boot`），**11:06:02 起的新进程 PID 1891**
+  就是本会话自己跑的那一代。`~/tmp/dsh-phoenix-state.json` 仍是 `generation: 41`、`lifecycleState: running`、
+  `pendingResume: false`（`updatedAt` = 11:06:10，即进程启动时写的）⇒ **这次重启不是 phoenix 做的**（与 §42.1 同结论）。
+- **这是一个自然重启**，所以第三十七轮 §42.11 第 1 条的三条行为指纹**本轮第一次被真正读到**：
+
+| 指纹（§42.11 第 1 条） | 开工实测（11:06–11:07） |
+| --- | --- |
+| `ros2_topic_echo {topic:"/r37/latched", qosDurability:"transient_local"}` 的 `command` | `ros2 topic echo /r37/latched --qos-reliability reliable --qos-durability transient_local --once` ✅ 含 `--qos-reliability reliable` |
+| `skill robot-retrieval` 第 3 步 | `moveit_move {mode: "pose_abs", group, pose}` ✅（不再有 `moveit_move_to_pose`） |
+| `ros2_env_check` | `contentDrifted` 6/6 **false** ✅；`stale: false`；**但 `buildStale: ["dsh-ros2-core"]`** ❌ |
+
+⇒ **前两条（第三十六轮技能修复 / 第三十七轮 QoS 配对）已随重启上线并验收**；第三条没中——
+而没中的原因不是修复没进，**是第三十七轮的信号自己错了**（下一节 F1）。
+
+### 43.2 step 1 / 2：两条 open issue，仍是同一条邀约
+
+| issue | 状态 | 判定 |
+| --- | --- | --- |
+| **#101**「Add dsh-ros2 to awesome-ai-plugins?」 | open（2026-11-06 建，1 条 comment 即 §35 的答复） | **合理但不必要**：三条准入逐条量过（§35.2），动作在第三方仓库；维护者已决定"**先做一次深度更新再回应**" |
+| **#125**「chore(outreach): respond to … after the next deep update (deferred)」 | open，标签 `outreach` | 就是 #101 的**跟踪单**（deferred 不是 wontfix）；前置条件"深度更新"仍**未满足**（第 36/37/38 轮都是修复） |
+
+本轮**新事实**：第三十六轮以为 #101 已"在外部仓库消失"（`gh issue view 101` 解析到了上游），
+但 `gh api repos/StvLi/dsh-ros2/issues/101` 证明它**仍在本仓库里 open**——面板上因此有**两个载体**。
+本轮只做记账不做决定：给 #101 补 `outreach` 标签，并在下面留言指向 #125（不关闭、不重判）。
+**要不要把 #101 作为重复项关掉是维护者的动作**，会话结论里显式上报（§6 第 8 条）。
+
+### 43.3 F1（本轮核心）：`buildStale` 的假阳性——一次只改文档的 merge 让刚重启的进程报"该重建了"
+
+**观测**（11:06 的新进程，`ros2_env_check`）：`buildStale: ["dsh-ros2-core"]`，
+`newestSourceMs 1796975198.7` vs `newestBuiltMs 1796975053.7`（差 145 s）。而工作树是干净的、`main` 的
+最后一次提交 `054aa6f` 是**只改 `dsh-ros2-maintain.md`** 的合并（15:46:36）：
+
+| 时间 | 事件 |
+| --- | --- |
+| 15:44:13 | 第三十七轮最后一次 `pnpm run build`（`lib/**` 最新 mtime） |
+| 15:46:36 | PR #131 合入（**只动 `dsh-ros2-maintain.md`**） |
+| 15:46:38 | `git merge` 把没改过的 `packages/core/src/tools.ts`、`packages/common/src/bundles.ts` 的 mtime 重写成 15:46:38 |
+| 次日 11:06 | 新进程加载 15:44 的构建；`buildFreshness` 比 mtime ⇒ 报 `buildStale: ["dsh-ros2-core"]` |
+
+**仓库自己的工具当场复现了一遍**：本轮合并 #134 之后，`git pull` 又重写了 `packages/moveit/src/tools.ts`
+的 mtime，活进程（仍是 11:06 那一代、跑的是**旧**判据）在 11:3x 的读数里就报了
+`buildStale: ["dsh-ros2-moveit"]` 并附"请先 `pnpm run build` 再重启"——**同一次合并的另一个文件**。
+
+**根因**：mtime 回答的是"这个文件被**碰过**吗"，不是"这个文件**变了**吗"。git 在合并时会重写它没改过的
+src 文件，于是**每一个只改文档的 PR 都会触发一次假告警**；反过来，"内容改了但 mtime 被调回过去"
+（`cp -p`、`git checkout`、补丁工具）会被**漏判**。两条都是"启发式冒充判据"。
+
+**修法（PR #132）**：
+
+| 判据 | 依据 |
+| --- | --- |
+| `buildStale` | `scripts/stamp-build.mjs` 在 `tsc` 之后把 `src/**` 的内容指纹（路径+字节+分隔符，排序，sha256 32 hex）写进 `lib/.build-stamp.json`（`{schema:1, sourceHash}`）；`buildFreshness` 重算当前 `src/**` 的同一指纹比较 |
+| 回退 | 没有 stamp（旧构建）或 stamp 不可读/损坏 ⇒ 退回第三十七轮的 mtime 规则（不猜"没变"） |
+| 范围 | bundle 自己 **+** 它加载的共享库 `dsh-ros2-common`（`buildStalePackages` 给出是哪个根）——第三十轮给内容指纹补过同一课，`buildFreshness` 漏了 |
+| 不可判 | 安装形态（无 `src/`）⇒ `checked: false`，字段不出现 |
+
+stamp 里**没有时间戳**：它被算进内容指纹，写时间就会让"同样源码重建一次"看起来像"内容变了"。
+八个包的 `build` 脚本都串上了 `node ../../scripts/stamp-build.mjs`。
+
+**离线实测（合并后、main 上）**：
+
+```text
+$ node -e "import('./packages/common/lib/bundles.js').then(m=>…)"   # 6 个 bundle
+core {"checked":true,"stale":false,"basis":"content","stalePackages":[]}  … 6/6 同形
+$ # 把 packages/core/src/tools.ts 的 mtime 往后调 60 s（内容不动）再读
+after touch core: {"checked":true,"stale":false,"basis":"content","stalePackages":[]}
+```
+
+**可证伪**：7 条新用例里 3 条在把 stamp 分支关掉后失败（`stays fresh when a merge touches src/ without editing it` /
+`flags an edited source even when its mtime is older` / `makes a bundle stale when the shared runtime library is stale`），
+已实测；用例跑**真的** `scripts/stamp-build.mjs`，两处哈希实现漂移会失败而不是悄悄报"陈旧"。
+`docs/versioning.md` 新增 `buildStale` 一节。
+
+### 43.4 F2：step 5 扫描报出 dev 图的 1 条 critical（vite）
+
+| 命令 | 改前（`vite@7.3.7`） | 改后（`vite@7.3.8`） |
+| --- | --- | --- |
+| `pnpm run audit`（prod, high） | No known vulnerabilities found | No known vulnerabilities found |
+| `pnpm run audit:dev-high` | **1 critical，exit 1** | No known vulnerabilities found |
+| `pnpm run audit:all` | **1 critical，exit 1** | No known vulnerabilities found |
+
+**GHSA-p4f5-76q4-ffq7**（"Vite: network-exposed development server permits remote code execution"，
+`>=7.0.0 <7.3.8`，修在 **7.3.8**），8 条路径全部是 `packages/* > vitest > vite`。
+`vite` 只有 **peer** 边、没有任何 importer ⇒ `pnpm update vite` 仍是 no-op，**override 是唯一杠杆**
+（规则 D 的形状，docs/dependency-policy.md 已记第三十八轮复核）。
+
+**边界写清楚**：本工作区**从不跑 vite dev server**（vitest 只把 vite 当 transform/pool 后端），
+所以这条 critical 在当前部署里**不可达**；抬 floor 的收益是**关掉告警 + 不给将来启 dev server 的人留地雷**。
+
+**本地重解 lockfile 的绕法（本轮新证）**：默认 store 在沙箱外 ⇒ `ERR_SQLITE_ERROR`；
+`pnpm install --lockfile-only --store-dir /home/stvli/Desktop/embody_agent_ws/.pnpm-store --registry https://registry.npmjs.org/`
+可用（lockfile diff 只有 `vite 7.3.7 → 7.3.8` 及其 vitest 快照引用）。
+
+### 43.5 F3：「执行面 × 审批面」第 10 次对照——`trajectoryOut` 的写入既没进提示也没过门
+
+**问句**（第三十五轮的同一句，换一个面）：**"工具写出的每个宿主文件，审批提示点名了吗？"**
+
+`moveit_move {planOnly: true, trajectoryOut: <path>}` 的轨迹 JSON 由 helper 用
+`open(args.out, 'w')`（`packages/moveit/scripts/moveit_move.py:226`）写到**调用方给的路径**，
+而 `packages/moveit/src/tools.ts:426` 的审批提示**只说**：
+
+```text
+将调用 move_group 规划（仅规划，不执行）${mode}：组 ${group}（${key}=…）。
+```
+
+| 旧行为 | 后果 |
+| --- | --- |
+| 提示不含 `trajectoryOut` | 操作者批准的"只规划"里藏着一个**没被展示的创建/覆盖写入** |
+| 无扩展名要求 | `trajectoryOut: /home/…/index.html` 照写 |
+| 无符号链接/目录/硬链接检查 | 链接或 inode 可把写入重定向 |
+| 相对名 `../escape.json` | 直接逃出（helper 的 cwd 解析） |
+
+**修法（PR #134）**：
+
+1. `assessCaptureOutput`（第二十五轮的共享写入门）泛化出 `kind` / `dirLabel` 两个选项，让拒绝措辞对 JSON
+   也诚实（否则会说"写入的是图片字节"）；`OUTPUT_NOT_IMAGE` → `OUTPUT_WRONG_EXTENSION`（日志里读到的 code
+   不该撒谎；三个图片工具行为不变，3 处测试只断言 code，已同步）。
+2. `moveit_move` 的 `planOnly` 分支：**在审批之前**判定目的地——
+   - 相对名必须落在工具自己的私有计划目录 `$TMPDIR/dsh-ros2-moveit`（`../` 逃出 → `OUTPUT_TRAVERSAL`，**不请求审批**）；
+   - 扩展名必须 `.json`；目标不能是符号链接 / 目录 / 设备 / 多硬链接文件；父目录必须存在；
+   - 目录**之外**的绝对路径照旧要审批，但**提示里写明**：
+     `规划轨迹将写入计划目录 <dir> 之外的路径 <path>——该文件会被创建/覆盖`；
+   - 审批通过后写的就是提示里那个路径（`assessCaptureOutput` 的解析结果，不是原始字符串）。
+3. `docs/safety.md` 新增这一写入面；`moveit` 技能文本第 3 步补充 `.json` 与计划目录约定。
+
+**可证伪**：新增 7 条 moveit 用例，把门摘掉（提示不带目的地 + 透传原始串）→ **6/7 失败**，恢复后 32/32 通过（已实测）。
+
+**同类面顺便复核过（本轮不改，已有门）**：`ros2_zero_pose_semantics confirm --out` 的提示**点名了**该路径，
+helper 的 `write_config` 走 `private_paths.ensure_private_dir` + `write_private_file`（0600、不跟随链接）；
+`ros2_register` 的 `--dir` 在提示里（第三十五轮修的）；`ros2_bag_record` 的 `cwd` 在提示里（第三十五轮修的）；
+`ros2_launch` 的 `cwd` 在提示里（第三十六轮修的）。
+
+### 43.6 step 5：安全扫描（逐项）
+
+| 面 | 本轮 | 与上轮 |
+| --- | --- | --- |
+| 供应链审计 `audit` / `audit:all` | prod **0**；`audit:all` 改前 **1 critical（vite）** → 改后 **0** | **变**（新公告） |
+| **CodeQL open** | **0**（实读，token 正常） | 不变 |
+| **Dependabot open** | **0**（实读） | 不变（§42 的"若又见 `@types/node` PR"预测仍未触发） |
+| 密钥（tracked 文件，排除本文档/CHANGELOG） | **0**（`sk-…`/`AIza…`/`ghp_…`/`gho_…`/`PRIVATE KEY`） | 不变 |
+| Python 执行面 | `shell=True`/`os.system`/`create_subprocess_shell`/`subprocess.call(`：**0** | 不变 |
+| TS 执行面 | `execSync`/`shell: true`/`eval(`/`new Function`：**0** | 不变 |
+| 审批面 | 调用行 **30**（core 20 / profile 3 / safety 3 / moveit 2 / vision 2）+ `requestApproval` 定义 1 行 | 不变 |
+| 声明参数是否真被读（`_maint/r37/params-audit.mjs` 重跑） | **83 工具 / 229 参数 / 从未被读 0** | 不变 |
+| **本轮修掉的安全相关面** | F3 = `trajectoryOut` 的**未点名任意路径写入**（执行面 × 审批面）；F2 = dev critical 依赖 | — |
+| **本轮新代码自审** | ① `assessCaptureOutput` 的措辞/code 改名，**判据一字未动**（三个图片工具的断言仍绿）；② `trajectoryOut` 的门跑在**审批之前**，拒绝路径**不请求审批**（有用例钉住 `reasons.length === 0`）；③ 写出去的路径是解析后的绝对路径（`decision.path`），不是调用方原串；④ stamp 脚本只**读** `src/**`、写 `lib/.build-stamp.json`，不跟符号链接目标（`walkFiles` 只收 regular file）；⑤ 新用例绑行为（code / 提示文本 / `--out` 实参），不绑实现细节 | — |
+
+### 43.7 开发管理（分支 / 规范提交 / 真 PR / CI 绿）
+
+| PR | 分支 | 提交 | 内容 |
+| --- | --- | --- | --- |
+| **#132** | `fix/build-freshness-content` | `feat(build)` · `fix(common)` · `test(common)` · `docs` | F1：内容 stamp + 共享库范围 + 7 例 + `docs/versioning.md` |
+| **#133** | `fix/vite-override-7.3.8` | `fix(deps)` · `docs` | F2：vite floor `^7.3.8` + lockfile + `docs/dependency-policy.md` |
+| **#134** | `fix/moveit-trajectory-out-gate` | `fix(common)` · `fix(moveit)` · `test(moveit)` · `docs` | F3：`trajectoryOut` 写入面进提示并过门 + 7 例 + `docs/safety.md` + 技能文本 |
+
+- 三条分支各自单独 `typecheck` + 全量 `test` 绿后开 PR，CI/CodeQL **5/5 绿**后以 `--merge` 合入并
+  `--delete-branch`；本地 `git branch -d` 清掉三条已合并分支，`git branch -a` 只剩 `main` 与 `origin/main`。
+- `main`：`054aa6f → 7443157 → 0b051da → cff97ba`。
+- 用例：`main` 合并后全量 **594**（593 过 + 1 pty-skip，+14），本地 `typecheck` 10/10。
+
+### 43.8 step 4：dsh-phoenix
+
+- **本轮活进程是"自然重启"给的**（宿主 11:05:59 启动，11:06:02 加载），不是 phoenix 做的
+  （`generation: 41` 未变）。两条自演化链（发请求 → 优雅重启）在本机**仍是断的**：
+  `systemd-run --user` 在沙箱里起不来（§40.10.1），唯一可派发的通道仍是
+  `busctl --user call … RestartUnit ss dsh-web.service replace`。
+- **phoenix 自身健康**：`node --test` 41 条全绿（本轮跑过）。
+- **本轮不代为重启**（同 §42.8 的理由）：它会切断写这份文档的会话；而且正确顺序是
+  **`pnpm run build`（已做）→ 重启 → 读行为指纹**，本轮能做的前两步已做、第三步留给下一次重启后的验收。
+- **收工时机器可读状态**（别当"已上线"引用）：
+
+```text
+$ ros2_env_check                        # 11:36，我本轮 build 之后（活进程仍是 11:06 那一代）
+  drift: 6/6 contentDrifted: true, stale: true
+  buildStale: ["dsh-ros2-moveit"]       ← 这是旧判据在 git pull 后重写 mtime 时报的假阳性
+  warnings: 两条（内容已变 → 重启；src 比 lib 新 → 先 build）
+```
+
+⇒ **本轮三处修复（#132/#133/#134）都只到"已进 main 与 lib"，没有进活进程。**
+重启后的验收判据见 §43.11 第 1 条（三条行为指纹）。
+
+### 43.9 用例与自检基线
+
+| 面 | 第三十七轮 | 第三十八轮 |
+| --- | --- | --- |
+| vitest（全量） | 580（579 过 + 1 pty-skip） | **594**（593 + 1；+14） |
+| 逐包 | common 227 / core 189 / vision 64 / dsh-ros2 30 / moveit 25 / state 19 / profile 16 / safety 10 | common **234**(+7) / core 189 / vision 64 / dsh-ros2 30 / moveit **32**(+7) / state 19 / profile 16 / safety 10 |
+| 新增用例来源 | — | #132：common 7（stamp 假阳性/漏判/回退/共享库）；#134：moveit 7（目的地进提示 + 4 类拒绝 + 无参不变） |
+| `typecheck` | 10/10 | **10/10**（三条分支各自单独跑过） |
+| Python 自检 | 101 | **101 不变**（本轮未改 Python） |
+| 撤门实测（可证伪） | F1：1 红；F2：1 红 | **F1：关掉 stamp 分支 → 3 红**；**F3：摘掉 trajectoryOut 门 → 6 红** |
+| 本地 vitest 版本 | 5.0.5（锁文件 5.1.2） | **5.0.5（锁文件 5.1.2）**——漂移未变（§5） |
+
+### 43.10 结论与教训
+
+- **"每次都绿"的信号也会骗人，而且比"一直红"更难发现**：第三十七轮刚把 `buildStale` 加进
+  `ros2_env_check`，**下一次合并**就让它误报了——一次只改文档的 `git merge` 重写了没改过的 src 的 mtime。
+  假阳性和漏判是同一个根因：**用"文件被碰过"去回答"内容变了没"**。改法不是收紧阈值，而是换判据：
+  让构建记下它当时建的源码哈希（stamp），比较内容。
+- **合并成"同一份东西"时，不要只补告警的一侧**：第三十轮给内容指纹补过"共享库"，第三十七轮给
+  `buildStale` 忘了补；本轮补上（`buildStalePackages` 指出是哪个根），并把"共享库的构建状态决定 bundle 的行为"
+  写进 `docs/versioning.md`。
+- **"执行面 × 审批面"的对照第 10 次仍然有产出**：这次不是"提示写了错的目的地"，而是**提示里根本没有那个目的地**
+  ——`planOnly` 的提示是手写散文，`trajectoryOut` 是另一个参数，两者之间没有机制保证一致。
+  这类"被写入但没被点名"的宿主文件面本题的答案已经清过一遍，剩下的是**传给外部程序的路径**（§6 第 4 条）。
+- **共享门要泛化而不是复制**：第二十五轮写的 `assessCaptureOutput` 本来是给三个图片工具用的，
+  这轮把它用到 JSON 轨迹上，只加了两个措辞参数和一个更诚实的 code；如果当时另写一份，
+  两份判据迟早会分叉（这正是第二十六轮"两侧漂移"的同一课）。
+- **宿主重启是这轮唯一"免费"的重启**：没有它，§42.11 的三条行为指纹一条也读不到；
+  读到之后正好证明"重启 ≠ 修复生效"的另一面——**重启了，但信号本身在撒谎**。
+
+### 43.11 未闭环观测（写给下一轮，别当"已上线"引用）
+
+1. **#132/#133/#134 都还没进活进程**（§43.8 的收工读数：`contentDrifted` 6/6 true）。
+   重启后的**行为指纹**三条：
+   - `ros2_env_check` → 6/6 `contentDrifted: false`，`buildStale: []`；
+   - `skill robot-motion-control` 的第 3 步写着 `trajectoryOut must end with .json`；
+   - `moveit_move {planOnly: true, trajectoryOut: <绝对路径>}` 的**审批提示**出现 `规划轨迹将写入`（要真审批）。
+   顺序仍是**构建 → 重启 → 读指纹**；通道仍只有 `busctl --user call … RestartUnit ss dsh-web.service replace`。
+2. **§42.11 第 3 条（= §40.12 第 2 条）仍未闭环**（`robot_safety_start` 的失败措辞、后台任务结果里的 `pid`）：
+   两条都要一次**真审批**，已经躺了三轮。
+3. **§42.11 第 4 条（跨包审批提示扫描）未做**：本轮评估后没做，原因见 §6 第 3 条（每包夹具不同，
+   `robot_safety_start` 的审批在档案解析之后才到）。性质由 `requestApproval` 收口点保证，
+   但"证明它"的扫描仍只跑了 1/5 的表面。
+4. **`buildStale` 在安装形态下不判**（无 `src/` ⇒ `checked: false`）：stamp 让 checkout 场景有了内容判据，
+   但"npm 安装 + 手工改 `lib/`"这一类**仍没有**判据。要收口得把 commit/构建信息写进产物，属新设计。
+5. **传外部程序的路径面还没被问完**：`ros2_colcon_build` / `ros2_workspace` / `ros2_gui_start` 提示里那些
+   `cwd` / `params` 的路径是否都出现、是否都有门（`gui_start` 的 `configFile` 是 `-d` 读入，不是写）。
+6. **本地 vitest 5.0.5 vs 锁文件 5.1.2**：仍无解；本地一律 `--config.verify-deps-before-run=false`。
+   重解 lockfile 的绕法见 §43.4 / §6 第 7 条。
+7. **#101 与 #125 仍在面板上**（同一条对外邀约的两个载体）：#101 已补 `outreach` 标签并留言指向 #125；
+   是否关闭 #101 是维护者的动作，本轮不动。
+8. **`contentDrifted` 仍只回答"磁盘 ≠ 内存"**；"磁盘 = 仓库"读 `buildStale`（现在是内容判据），
+   两者各有各的动作（重启 vs 先构建），别合并。
