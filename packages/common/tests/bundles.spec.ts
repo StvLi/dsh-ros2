@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -17,6 +18,7 @@ import {
   readVersionAt,
   registerLoadedBundle,
   scheduleBundleStartupReport,
+  sourceFingerprint,
 } from '../src/bundles.js'
 
 const dirs: string[] = []
@@ -636,12 +638,142 @@ describe('build staleness (round 37)', () => {
       // ...and it must not be folded into `stale`: restarting changes nothing.
       expect(report.stale).toBe(false)
       const { warnings } = formatBundleStartupReport(report)
-      const warning = warnings.find((w) => w.includes('src/ 比 lib/ 新'))
+      const warning = warnings.find((w) => w.includes('与 lib/ 中的构建产物不一致'))
       expect(warning).toBeDefined()
       expect(warning).toContain('pnpm run build')
       expect(warning).toContain('重启也不会带来修复')
     } finally {
       dispose()
     }
+  })
+})
+
+/**
+ * Build staleness by CONTENT (round 38).
+ *
+ * Round 37 judged "was the source edited after the last build?" by mtime
+ * (`newest(src) > newest(lib)`). Measured against this repository: commit
+ * 054aa6f (a docs-only merge, 2026-12-11 15:46:36) rewrote the mtime of
+ * `packages/core/src/tools.ts` and `packages/common/src/bundles.ts`, so
+ * `ros2_env_check` in the freshly booted process reported
+ * `buildStale: ["dsh-ros2-core"]` for a checkout whose built bytes already
+ * matched its source — a request for a rebuild nobody needed, which is how a
+ * signal earns being ignored.
+ *
+ * The build now records the source hash it was built from
+ * (`scripts/stamp-build.mjs` -> `lib/.build-stamp.json`) and the judgement
+ * compares that hash with the checkout. These tests run the REAL script, so the
+ * two hash implementations cannot drift apart unnoticed.
+ */
+describe('build staleness by content, not mtime (round 38)', () => {
+  const stampScript = fileURLToPath(new URL('../../../scripts/stamp-build.mjs', import.meta.url))
+
+  function stamp(dir: string): void {
+    execFileSync(process.execPath, [stampScript, dir], { encoding: 'utf8' })
+  }
+
+  /** A built package with an `src/` file and a stamp written by the real script. */
+  function stampedPackage(name: string, version: string, body: string): {
+    dir: string
+    packageJsonPath: string
+    libFile: string
+    srcFile: string
+  } {
+    const pkg = tempBuiltPackage(name, version, 'export const a = 1\n')
+    const src = path.join(pkg.dir, 'src')
+    mkdirSync(src, { recursive: true })
+    const srcFile = path.join(src, 'index.ts')
+    writeFileSync(srcFile, body)
+    stamp(pkg.dir)
+    return { ...pkg, srcFile }
+  }
+
+  it('writes the same fingerprint sourceFingerprint() recomputes', () => {
+    const pkg = stampedPackage('dsh-ros2-stamped', '0.1.0', 'export const a = 1\n')
+    const stampJson = JSON.parse(readFileSync(path.join(pkg.dir, 'lib', '.build-stamp.json'), 'utf8'))
+    expect(stampJson).toEqual({ schema: 1, sourceHash: sourceFingerprint(pkg.dir) })
+    // The stamp is deterministic: rebuilding identical source keeps the bytes.
+    stamp(pkg.dir)
+    expect(readFileSync(path.join(pkg.dir, 'lib', '.build-stamp.json'), 'utf8'))
+      .toBe(JSON.stringify(stampJson, null, 2) + '\n')
+  })
+
+  it('stays fresh when a merge touches src/ without editing it — the false positive, measured', () => {
+    const pkg = stampedPackage('dsh-ros2-touched', '0.1.0', 'export const a = 1\n')
+    // This is exactly what `git merge` does to files it did not change: the
+    // bytes stay, the mtime moves past the build.
+    const when = new Date(Date.now() + 60_000)
+    utimesSync(pkg.srcFile, when, when)
+
+    const fresh = buildFreshness(pkg.packageJsonPath)
+    expect(fresh).toMatchObject({ checked: true, stale: false, basis: 'content', stalePackages: [] })
+    // ...and the old mtime rule would have flagged it: that is the defect.
+    expect(fresh.newestSourceMs ?? 0).toBeGreaterThan(fresh.newestBuiltMs ?? 0)
+  })
+
+  it('flags an edited source even when its mtime is older than the build', () => {
+    const pkg = stampedPackage('dsh-ros2-edited', '0.1.0', 'export const a = 1\n')
+    writeFileSync(pkg.srcFile, 'export const a = 2\n')
+    const when = new Date(Date.now() - 600_000)
+    utimesSync(pkg.srcFile, when, when)
+
+    const fresh = buildFreshness(pkg.packageJsonPath)
+    expect(fresh).toMatchObject({ checked: true, stale: true, basis: 'content' })
+    expect(fresh.stalePackages).toEqual([path.basename(pkg.dir)])
+  })
+
+  it('falls back to mtimes for a build that carried no stamp', () => {
+    const pkg = tempBuiltPackage('dsh-ros2-legacy', '0.1.0', 'export const a = 1\n')
+    const src = path.join(pkg.dir, 'src')
+    mkdirSync(src, { recursive: true })
+    const srcFile = path.join(src, 'index.ts')
+    writeFileSync(srcFile, 'export const a = 1\n')
+    const when = new Date(Date.now() + 60_000)
+    utimesSync(srcFile, when, when)
+
+    expect(buildFreshness(pkg.packageJsonPath)).toMatchObject({ checked: true, stale: true, basis: 'mtime' })
+  })
+
+  it('does not trust a corrupt stamp: falls back to the mtime rule instead', () => {
+    const pkg = stampedPackage('dsh-ros2-corrupt', '0.1.0', 'export const a = 1\n')
+    writeFileSync(path.join(pkg.dir, 'lib', '.build-stamp.json'), '{not json')
+    const when = new Date(Date.now() + 60_000)
+    utimesSync(pkg.srcFile, when, when)
+
+    expect(buildFreshness(pkg.packageJsonPath)).toMatchObject({ checked: true, stale: true, basis: 'mtime' })
+  })
+
+  it('stamps nothing for a package without src/ (an installed copy)', () => {
+    const pkg = tempBuiltPackage('dsh-ros2-installed', '0.1.0', 'export const a = 1\n')
+    expect(() => stamp(pkg.dir)).not.toThrow()
+    expect(existsSync(path.join(pkg.dir, 'lib', '.build-stamp.json'))).toBe(false)
+    expect(buildFreshness(pkg.packageJsonPath)).toEqual({ checked: false })
+  })
+
+  it('makes a bundle stale when the shared runtime library it loads is stale', () => {
+    const pkg = tempBundleWithSharedLib('dsh-ros2-consumer', '0.1.0')
+    const ownSrc = path.join(pkg.dir, 'src')
+    mkdirSync(ownSrc, { recursive: true })
+    writeFileSync(path.join(ownSrc, 'index.ts'), 'export const x = 1\n')
+    stamp(pkg.dir)
+
+    const sharedRoot = path.join(pkg.dir, 'node_modules', 'dsh-ros2-common')
+    mkdirSync(path.join(sharedRoot, 'src'), { recursive: true })
+    const sharedSrc = path.join(sharedRoot, 'src', 'toolkit.ts')
+    writeFileSync(sharedSrc, 'export const finalize = 1\n')
+    stamp(sharedRoot)
+
+    expect(buildFreshness(pkg.packageJsonPath)).toMatchObject({ checked: true, stale: false, stalePackages: [] })
+
+    // Edit the shared library after its build; the bundle's own src is untouched.
+    writeFileSync(sharedSrc, 'export const finalize = 2\n')
+    const fresh = buildFreshness(pkg.packageJsonPath)
+    expect(fresh).toMatchObject({ checked: true, stale: true, basis: 'content' })
+    expect(fresh.stalePackages).toEqual(['dsh-ros2-common'])
+
+    const own = readOwnVersion(pathToFileURL(pkg.libFile).href)
+    const [drift] = compareBundles([{ name: 'dsh-ros2-consumer', ...own }])
+    expect(drift?.buildStale).toBe(true)
+    expect(drift?.buildStalePackages).toEqual(['dsh-ros2-common'])
   })
 })
