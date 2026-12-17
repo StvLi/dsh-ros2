@@ -1897,16 +1897,82 @@ describe('approval prompts name the target that will actually be executed', () =
     expect(reasons[0]).toContain('demo.launch.py')
   })
 
-  it('ros2_launch says when it will use the default working directory', async () => {
+  it('ros2_launch names the directory the child will actually start in when cwd is omitted', async () => {
     const { reasons, approval } = denyReason()
     const run = makeRun(() => ({ stdout: '' }))
     const jobs = { start: () => 'job-1', list: () => [], get: () => undefined }
     const t = createRos2Tools({ run, approval, jobs }).find((x) => x.name === 'ros2_launch')
     if (!t) throw new Error('ros2_launch not registered')
 
+    // Round 39: the prompt used to say `默认工作目录（插件 workspaceRoot）`
+    // while the background seam started the child in `process.cwd()` — the
+    // configured workspaceRoot was never applied. With no workspaceRoot
+    // configured the only honest default is this process's cwd, named as a path.
     await t.execute({ package: 'lite_moveit2', launch: 'demo.launch.py' }, execStub)
-    expect(reasons[0]).toContain('默认工作目录')
-    expect(reasons[0]).not.toContain('cwd:')
+    expect(reasons[0]).toContain(`cwd: ${process.cwd()}`)
+    expect(reasons[0]).not.toContain('插件 workspaceRoot')
+  })
+
+  it('ros2_launch names the configured workspaceRoot when that is the default', async () => {
+    const { reasons, approval } = denyReason()
+    const run = makeRun(() => ({ stdout: '' }))
+    const jobs = { start: () => 'job-1', list: () => [], get: () => undefined }
+    const t = createRos2Tools({ run, approval, jobs, workspaceRoot: path.join('r39-fixtures', 'launch-ws') }).find((x) => x.name === 'ros2_launch')
+    if (!t) throw new Error('ros2_launch not registered')
+
+    await t.execute({ package: 'lite_moveit2', launch: 'demo.launch.py' }, execStub)
+    expect(reasons[0]).toContain(`cwd: ${path.resolve('r39-fixtures', 'launch-ws')}`)
+  })
+
+  it('ros2_colcon_build names the resolved directory instead of the word "default"', async () => {
+    const { reasons, approval } = denyReason()
+    const run = makeRun(() => ({ stdout: '' }))
+    const jobs = { start: () => 'job-1', list: () => [], get: () => undefined }
+    const t = createRos2Tools({ run, approval, jobs, workspaceRoot: path.join('r39-fixtures', 'build-ws') }).find((x) => x.name === 'ros2_colcon_build')
+    if (!t) throw new Error('ros2_colcon_build not registered')
+
+    // `colcon build` writes build/install/log into cwd, so "default" is a
+    // destination the operator cannot check. The background job also used to
+    // ignore workspaceRoot entirely (round 39).
+    const out = (await t.execute({ packages: 'demo' }, execStub)) as ToolResult
+    expect(out.error?.code).toBe('APPROVAL_DENIED')
+    expect(reasons[0]).toContain(`cwd: ${path.resolve('r39-fixtures', 'build-ws')}`)
+    expect(reasons[0]).not.toContain('cwd: default')
+  })
+
+  it('ros2_colcon_build resolves a relative cwd to the directory the child receives', async () => {
+    const { reasons, approval } = denyReason()
+    const run = makeRun(() => ({ stdout: '' }))
+    const jobs = { start: () => 'job-1', list: () => [], get: () => undefined }
+    const t = createRos2Tools({ run, approval, jobs, workspaceRoot: path.join('r39-fixtures', 'build-ws') }).find((x) => x.name === 'ros2_colcon_build')
+    if (!t) throw new Error('ros2_colcon_build not registered')
+
+    await t.execute({ cwd: '../r39-relative', packages: 'demo' }, execStub)
+    expect(reasons[0]).toContain(path.resolve('../r39-relative'))
+  })
+
+  it('ros2_rosdep_install and ros2_bag_record name the directory they run in', async () => {
+    const { reasons, approval } = denyReason()
+    const run = makeRun(() => ({ stdout: '' }))
+    const depWs = path.resolve('r39-fixtures', 'dep-ws')
+    const deps = { run, approval, workspaceRoot: path.join('r39-fixtures', 'dep-ws') }
+    const rosdep = createRos2Tools(deps).find((x) => x.name === 'ros2_rosdep_install')
+    const bag = createRos2Tools(deps).find((x) => x.name === 'ros2_bag_record')
+    if (!rosdep || !bag) throw new Error('ros2_rosdep_install/ros2_bag_record not registered')
+
+    await rosdep.execute({ paths: 'src' }, execStub)
+    expect(reasons[0]).toContain(`cwd: ${depWs}`)
+
+    // A relative `output` lands under the directory named in the prompt; an
+    // absolute one does not depend on it, and the prompt says so by omission.
+    await bag.execute({ topics: '/joint_states', duration: 2 }, execStub)
+    expect(reasons[1]).toContain(`写入目录：${depWs}`)
+    expect(reasons[1]).toContain('output 是相对路径')
+
+    const absBag = path.join(process.cwd(), 'r39-fixtures', 'bag-abs', 'bag')
+    await bag.execute({ topics: '/joint_states', output: absBag, duration: 2 }, execStub)
+    expect(reasons[2]).toContain(`写入目录：${depWs}`)
+    expect(reasons[2]).not.toContain('output 是相对路径')
   })
 })
 
