@@ -44,6 +44,7 @@ import {
   tail,
   jsonOf,
   ensurePrivateRuntimeDir,
+  assessCaptureOutput,
   defineRos2Tool,
 } from 'dsh-ros2-common'
 
@@ -364,7 +365,7 @@ function makeMoveitMoveTool(deps: ToolDeps) {
       srdf: { type: 'string', default: '', description: 'SRDF file path (default: discovered via package scan).' },
       package: { type: 'string', default: '', description: 'MoveIt config package name to load the SRDF from.' },
       planOnly: { type: 'boolean', default: false, description: 'Plan only, do not execute.' },
-      trajectoryOut: { type: 'string', default: '', description: 'Save the planned trajectory JSON here (with planOnly).' },
+      trajectoryOut: { type: 'string', default: '', description: 'Save the planned trajectory JSON here (with planOnly). A relative name lands in the plan directory ($TMPDIR/dsh-ros2-moveit); a path outside it is written only after approval and is named in the prompt. Must end with .json.' },
       timeoutMs: { type: 'number', default: 90000, description: 'Action timeout in ms.' },
     },
     output: { schema: resultSchema, render: renderResult },
@@ -423,10 +424,36 @@ function makeMoveitMoveTool(deps: ToolDeps) {
 
       // ── explicit planOnly: approval → plan only (existing behavior) ─────
       if (planOnly) {
+        // The planned trajectory is written by the helper (`open(args.out,'w')`)
+        // to a caller-chosen path. Round 38: that write was named by neither
+        // the approval prompt nor any path gate — "仅规划，不执行" was approved
+        // and an arbitrary file was created/overwritten. The destination is now
+        // decided BEFORE the prompt (same policy as the capture tools: relative
+        // names stay inside the tool's own plan directory, absolute paths
+        // outside it are shown to the operator, symlinks / non-regular files /
+        // wrong extensions are refused outright).
+        const outRaw = strOrUndefined(params.trajectoryOut) ?? ''
+        let out = ''
+        let outNote = ''
+        if (outRaw.length > 0) {
+          const planDir = await planFileDir()
+          if (!planDir.ok) return toolError('moveit_move', command, planDir.code, planDir.reason)
+          const decision = await assessCaptureOutput(outRaw, {
+            captureDir: planDir.dir,
+            extensions: ['.json'],
+            kind: '轨迹 JSON',
+            dirLabel: 'MoveIt 计划目录',
+          })
+          if (!decision.ok) return toolError('moveit_move', command, decision.code, decision.reason)
+          out = decision.path
+          const overwrite = decision.notes.length > 0 ? `（${decision.notes.join('；')}）` : ''
+          outNote = decision.confined
+            ? `。规划轨迹将写入 ${out}${overwrite}`
+            : `。规划轨迹将写入计划目录 ${planDir.dir} 之外的路径 ${out}${overwrite}——该文件会被创建/覆盖`
+        }
         const approval = await requestApproval(deps, exec, 'moveit_move',
-          `将调用 move_group 规划（仅规划，不执行）${mode}：组 ${group}（${key ? `${key}=${String(params[key] ?? '')}` : ''}）。`)
+          `将调用 move_group 规划（仅规划，不执行）${mode}：组 ${group}（${key ? `${key}=${String(params[key] ?? '')}` : ''}）${outNote}。`)
         if (!approval.allowed) return deniedResult('moveit_move', command, approval.outcome)
-        const out = strOrUndefined(params.trajectoryOut) ?? ''
         const helperArgs = mkModeArgs(out ? ['--plan-only', '--out', out] : ['--plan-only'])
         const res = await deps.run('python3', helperArgs, { timeoutMs })
         if (!res.ok && res.stdout.trim().length === 0) {
