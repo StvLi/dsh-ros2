@@ -489,3 +489,20 @@ describe('setupSourcePaths', () => {
     }
   })
 })
+
+describe('resolveWorkingDirectory: the one default both run seams share', () => {
+  it('resolves an explicit relative cwd against this process (what the child sees)', async () => {
+    const { resolveWorkingDirectory } = await import('../src/runner.js')
+    expect(resolveWorkingDirectory('rel/dir', '/tmp/ignored-ws')).toBe(path.resolve('rel/dir'))
+    expect(resolveWorkingDirectory('/tmp/abs', '/tmp/ignored-ws')).toBe('/tmp/abs')
+  })
+
+  it('falls back to workspaceRoot, then to this process cwd', async () => {
+    const { resolveWorkingDirectory } = await import('../src/runner.js')
+    expect(resolveWorkingDirectory(undefined, '/tmp/ws-root')).toBe('/tmp/ws-root')
+    // An empty workspaceRoot is "not configured", not "the root directory".
+    expect(resolveWorkingDirectory(undefined, '')).toBe(process.cwd())
+    expect(resolveWorkingDirectory(undefined, undefined)).toBe(process.cwd())
+    expect(resolveWorkingDirectory('', '')).toBe(process.cwd())
+  })
+})

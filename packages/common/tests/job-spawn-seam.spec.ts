@@ -20,7 +20,7 @@
  * that died is reported as dead instead of started.
  */
 import { describe, expect, it } from 'vitest'
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import {
@@ -190,6 +190,51 @@ describe('a job that never ran is not reported as started', () => {
 
   it('says nothing it cannot know when the registry never ran the factory', async () => {
     expect(await settleJobStart(undefined)).toEqual({ status: 'started' })
+  })
+})
+
+describe('a background job runs where the foreground seam would (round 39)', () => {
+  it('uses workspaceRoot as the default cwd when the tool omits cwd', async () => {
+    const dir = tempDir('r39-wscwd-')
+    try {
+      const childEnv = await prepareChildEnv()
+      // `makeRun` has always defaulted cwd to workspaceRoot; the job seam
+      // inherited the host process's cwd instead, so `ros2_colcon_build` and
+      // `ros2_launch` ran somewhere other than the configured workspace.
+      const job = spawnRosJob('sh', ['-c', 'pwd'], { childEnv, workspaceRoot: dir })
+      const out = await outputOf(job)
+      expect(out).toContain(realpathSync(dir))
+      expect(out).not.toContain(realpathSync(process.cwd()) + '\n')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('an explicit cwd still wins over workspaceRoot', async () => {
+    const ws = tempDir('r39-wscwd-ws-')
+    const explicit = tempDir('r39-wscwd-explicit-')
+    try {
+      const childEnv = await prepareChildEnv()
+      const job = spawnRosJob('sh', ['-c', 'pwd'], { childEnv, workspaceRoot: ws, cwd: explicit })
+      const out = await outputOf(job)
+      expect(out).toContain(realpathSync(explicit))
+      expect(out).not.toContain(realpathSync(ws))
+    } finally {
+      rmSync(ws, { recursive: true, force: true })
+      rmSync(explicit, { recursive: true, force: true })
+    }
+  })
+
+  it('a relative cwd is resolved once, to the absolute path the prompt can name', async () => {
+    const dir = tempDir('r39-relcwd-')
+    try {
+      const childEnv = await prepareChildEnv()
+      const relative = path.relative(process.cwd(), dir)
+      const job = spawnRosJob('sh', ['-c', 'pwd'], { childEnv, cwd: relative })
+      expect(await outputOf(job)).toContain(realpathSync(dir))
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
 
