@@ -19,6 +19,7 @@ import {
 import {
   runCommand,
   prepareChildEnv,
+  resolveWorkingDirectory,
   type JobHooks,
   type PreparedChildEnv,
   type RunOptions,
@@ -171,6 +172,7 @@ export {
   settleJobStart,
   prepareChildEnv,
   renderCommand,
+  resolveWorkingDirectory,
   setSessionRosSetup,
   getSessionRosSetup,
   resolveSetup,
@@ -200,7 +202,7 @@ export function makeRun(config: RunConfig): RunFn {
   return (bin, args, opts = {}) => runCommand(bin, args, {
     timeoutMs: opts.timeoutMs ?? config.timeoutMs,
     rosLogDir: opts.rosLogDir ?? config.rosLogDir,
-    cwd: opts.cwd ?? (config.workspaceRoot.length > 0 ? config.workspaceRoot : undefined),
+    cwd: resolveWorkingDirectory(opts.cwd, config.workspaceRoot),
     rosSetup: opts.rosSetup ?? config.rosSetup,
     workspaceRoot: config.workspaceRoot,
     env: opts.env,

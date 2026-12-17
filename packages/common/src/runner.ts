@@ -742,6 +742,31 @@ export function spawnJob(bin: string, args: string[], opts: SpawnJobOptions = {}
   }
 }
 
+/**
+ * The working directory a tool will run in.
+ *
+ * Round 39: the two run seams disagreed about the default. `makeRun` (the
+ * foreground seam) fell back to `workspaceRoot` when a tool omitted `cwd`, while
+ * `spawnSeamed` (the background seam) ignored it and inherited the host
+ * process's cwd — so `ros2_colcon_build`, `ros2_launch`, `ros2_run --background`
+ * and the safety monitor ran somewhere other than the directory the configured
+ * `workspaceRoot` names, and the approval prompt said
+ * `默认工作目录（插件 workspaceRoot）` while the child started in
+ * `process.cwd()` (`/home/stvli/Desktop/harness_ws` on the maintenance host,
+ * measured with `ros2_colcon_list` → the host's own `dsh-ros2-v0.15.0/*`
+ * packages, not the session workspace).
+ *
+ * One rule, both seams, and the SAME string the prompt shows: an explicit `cwd`
+ * is resolved to an absolute path (so a relative one is the directory the
+ * operator can read, not one only the child's cwd knows), otherwise the
+ * configured `workspaceRoot`, otherwise this process's cwd.
+ */
+export function resolveWorkingDirectory(requested: string | undefined, workspaceRoot: string | undefined): string {
+  if (requested !== undefined && requested.length > 0) return path.resolve(requested)
+  if (workspaceRoot !== undefined && workspaceRoot.length > 0) return path.resolve(workspaceRoot)
+  return process.cwd()
+}
+
 /** Options for the background job seam (`spawnRosJob` / `spawnRosShellJob`). */
 export interface RosJobOptions {
   /** REQUIRED: the judged child environment from `prepareChildEnv()`. */
@@ -781,8 +806,12 @@ function spawnSeamed(rendered: string, opts: RosJobOptions): JobHooks {
     ...(opts.workspaceRoot !== undefined ? { workspaceRoot: opts.workspaceRoot } : {}),
   })
   const cmd = joinSetupPrefix(setup.prefix, `exec ${rendered}`)
+  // The same default `makeRun` applies to foreground commands (round 39): a
+  // background job is not a different world, and `workspaceRoot` means the same
+  // directory in both seams.
+  const cwd = resolveWorkingDirectory(opts.cwd, opts.workspaceRoot)
   const hooks = spawnJob('bash', ['-lc', cmd], {
-    ...(opts.cwd !== undefined ? { cwd: opts.cwd } : {}),
+    cwd,
     env: opts.childEnv.env,
     ...(opts.outputLimitBytes !== undefined ? { outputLimitBytes: opts.outputLimitBytes } : {}),
   })
