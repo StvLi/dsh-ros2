@@ -281,6 +281,21 @@ Unicode TAG 块能把任意 ASCII 拼成一段显示为空白的文本（"ASCII 
   `计划目录 <dir> 之外的路径 <path>——该文件会被创建/覆盖`。
   审批通过后写的就是提示里那个路径（`assessCaptureOutput` 返回的解析结果，
   不是调用方给的原始字符串）。
+- **审批提示里的工作目录 = 子进程真正的工作目录**（第三十九轮）：两条运行缝
+  （前台 `makeRun` / 后台 `spawnSeamed`）对"省略 `cwd` 时跑在哪"给出了不同答案——
+  前台回落到 `workspaceRoot`，后台继承宿主进程 cwd，于是
+  `ros2_colcon_build` / `ros2_launch` / `ros2_run --background` / `robot_safety_start`
+  即使配置了 `workspaceRoot` 也不在那里跑。本机实测（配置里**没有** `workspaceRoot`）：
+  `ros2_colcon_list` 不带 `cwd` 列出的是 `/home/stvli/Desktop/harness_ws` 下的
+  `dsh-ros2-v0.15.0/*`，而 `ros2_launch` 的审批提示当时写着
+  `默认工作目录（插件 workspaceRoot）`——**提示说了一个目录，子进程跑在另一个目录**，
+  且 `colcon build` 会把 `build/install/log` 写进去。
+  现在两缝共用 `resolveWorkingDirectory(requested, workspaceRoot)`：显式 `cwd` →
+  `path.resolve` 后的绝对路径；否则配置的 `workspaceRoot`；再否则本进程 cwd。
+  `ros2_colcon_build` / `ros2_rosdep_install` / `ros2_bag_record` / `ros2_launch`
+  的审批提示**写的就是这个解析结果**，传给子进程的是同一个字符串（不再有 `default`
+  这种操作者查不到的目的地）；`ros2_bag_record` 仅在 `output` 是相对路径时才说
+  "落在该目录下"。
 - VLM 上传前**限大小**（第二十四轮）：上一条只回答了"是不是图片"，没回答"有多少"。
   头部判定通过之后，整个文件被 `readFile` 读进内存、base64（4/3）后一次性 POST——
   实测 300 MB 文件在 400 ms 内拉高 **~700 MB RSS**，再大就直接把宿主 agent 进程
