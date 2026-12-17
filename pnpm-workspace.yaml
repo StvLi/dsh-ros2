@@ -30,4 +30,11 @@ overrides:
   # Unscoped on purpose: there is no `parent>vite` edge to scope it to, and no
   # workspace project consumes vite directly, so it cannot constrain a runtime
   # dependency.
-  'vite': '^7.3.7'
+  #
+  # Round 38: the same floor has to move again — 2026-12-17 `pnpm run
+  # audit:dev-high` reports GHSA-p4f5-76q4-ffq7 (critical, "Vite: network-exposed
+  # development server permits remote code execution"), vulnerable >=7.0.0
+  # <7.3.8, patched 7.3.8. Nothing in this workspace starts a vite dev server;
+  # the floor is still raised because the gate (`audit.yml`) must stay green and
+  # an advisory with a patched successor is not a reason to keep ignoring it.
+  'vite': '^7.3.8'

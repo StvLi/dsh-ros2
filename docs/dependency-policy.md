@@ -312,8 +312,19 @@ $ pnpm run build         # 全绿
 ```yaml
 overrides:
   'postcss>source-map-js': '^1.2.2'   # 有 importer 边 ⇒ 可以按父包收窄
-  'vite': '^7.3.7'                    # 只有 peer 边 ⇒ 无法收窄，只能全局声明
+  'vite': '^7.3.8'                    # 只有 peer 边 ⇒ 无法收窄，只能全局声明（第三十八轮从 ^7.3.7 再抬一格）
 ```
+
+**第三十八轮复核（2026-12-17）**：这个 floor 又要抬一格。`pnpm run audit:dev-high` 与 `audit:all`
+在 `vite@7.3.7` 上报出 **1 条 critical** —— `GHSA-p4f5-76q4-ffq7`（"Vite: network-exposed
+development server permits remote code execution"，影响 `>=7.0.0 <7.3.8`，修在 **7.3.8**），
+8 条路径全部是 `packages/* > vitest > vite`。抬到 `'vite': '^7.3.8'` 并重解 lockfile 后，
+`audit` / `audit:dev-high` / `audit:all` 三条命令均 `No known vulnerabilities found`。
+
+> 边界同第二十三轮：本工作区**从不跑 vite dev server**，vitest 只把 vite 当 transform/pool
+> 后端，所以这条 critical 在当前部署里不可达；抬 floor 的收益是**关掉告警 + 不给将来启
+> dev server 的人留地雷**，不是"修掉一条当前可打的洞"。也再次印证了规则 D 的形式：
+> `vite` 没有被任何 importer 直接声明，`pnpm update vite` 仍是 no-op，只有 override 能定位它。
 
 **可证伪（两个方向都实测过，第二十三轮）**：把 `'vite': '^7.3.7'` 改成精确的 `'7.3.6'`
 重解 lockfile 之后——

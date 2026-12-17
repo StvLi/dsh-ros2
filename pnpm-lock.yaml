@@ -6,7 +6,7 @@ settings:
 
 overrides:
   postcss>source-map-js: ^1.2.2
-  vite: ^7.3.7
+  vite: ^7.3.8
 
 importers:
 
@@ -26,7 +26,7 @@ importers:
         version: 7.0.2
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(@types/node@22.20.5)(vite@7.3.7(@types/node@22.20.5))
+        version: 5.1.2(@types/node@22.20.5)(vite@7.3.8(@types/node@22.20.5))
 
   packages/core:
     dependencies:
@@ -54,7 +54,7 @@ importers:
         version: 7.0.2
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(@types/node@22.20.5)(vite@7.3.7(@types/node@22.20.5))
+        version: 5.1.2(@types/node@22.20.5)(vite@7.3.8(@types/node@22.20.5))
 
   packages/dsh-ros2:
     dependencies:
@@ -94,7 +94,7 @@ importers:
         version: 7.0.2
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(@types/node@22.20.5)(vite@7.3.7(@types/node@22.20.5))
+        version: 5.1.2(@types/node@22.20.5)(vite@7.3.8(@types/node@22.20.5))
 
   packages/dsh-ros2-state:
     dependencies:
@@ -122,7 +122,7 @@ importers:
         version: 7.0.2
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(@types/node@22.20.5)(vite@7.3.7(@types/node@22.20.5))
+        version: 5.1.2(@types/node@22.20.5)(vite@7.3.8(@types/node@22.20.5))
 
   packages/moveit:
     dependencies:
@@ -150,7 +150,7 @@ importers:
         version: 7.0.2
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(@types/node@22.20.5)(vite@7.3.7(@types/node@22.20.5))
+        version: 5.1.2(@types/node@22.20.5)(vite@7.3.8(@types/node@22.20.5))
 
   packages/profile:
     dependencies:
@@ -178,7 +178,7 @@ importers:
         version: 7.0.2
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(@types/node@22.20.5)(vite@7.3.7(@types/node@22.20.5))
+        version: 5.1.2(@types/node@22.20.5)(vite@7.3.8(@types/node@22.20.5))
 
   packages/safety:
     dependencies:
@@ -206,7 +206,7 @@ importers:
         version: 7.0.2
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(@types/node@22.20.5)(vite@7.3.7(@types/node@22.20.5))
+        version: 5.1.2(@types/node@22.20.5)(vite@7.3.8(@types/node@22.20.5))
 
   packages/sidecar:
     devDependencies:
@@ -243,7 +243,7 @@ importers:
         version: 7.0.2
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(@types/node@22.20.5)(vite@7.3.7(@types/node@22.20.5))
+        version: 5.1.2(@types/node@22.20.5)(vite@7.3.8(@types/node@22.20.5))
 
 packages:
 
@@ -831,7 +831,7 @@ packages:
     resolution: {integrity: sha512-UGc97wUIy0Ji2+9GxzHEJiOhiwkaukgE7VYcUNnjpX3sWnwQ8XogmNXX4WyOukxYgKb8Nh2XFa7KId0ZjpmVhQ==}
     peerDependencies:
       msw: ^2.4.9 || ^3.0.0
-      vite: ^7.3.7
+      vite: ^7.3.8
     peerDependenciesMeta:
       msw:
         optional: true
@@ -933,8 +933,8 @@ packages:
   undici-types@6.21.0:
     resolution: {integrity: sha512-iwDZqg0QAGrg9Rav5H4n0M64c3mkR59cJ6wQp+7C4nI0gsmExaedaYLNO44eT4AtBBwjbTiGPMlt2Md0T9H9JQ==}
 
-  vite@7.3.7:
-    resolution: {integrity: sha512-AHEzTORMbi7/7aXp7w7KZ5+DCUdSeLsJz0grY8xHpc9DHdYb0vQu6DqJfm2tOw3gDExNgPgnJTXxM6syYFHaCA==}
+  vite@7.3.8:
+    resolution: {integrity: sha512-3tTi78MAKhVk9h+YZVXMQ8POmneJuE97QUPAWtJghHzhH7BAyiqQOC2KZh1DWOsu/USB2cRXhznPByaabvYXfw==}
     engines: {node: ^20.19.0 || >=22.12.0}
     hasBin: true
     peerDependencies:
@@ -989,7 +989,7 @@ packages:
       '@vitest/ui': 5.1.2
       happy-dom: '*'
       jsdom: '*'
-      vite: ^7.3.7
+      vite: ^7.3.8
     peerDependenciesMeta:
       '@edge-runtime/vm':
         optional: true
@@ -1380,14 +1380,14 @@ snapshots:
   '@typescript/typescript-win32-x64@7.0.2':
     optional: true
 
-  '@vitest/mocker@5.1.2(vite@7.3.7(@types/node@22.20.5))':
+  '@vitest/mocker@5.1.2(vite@7.3.8(@types/node@22.20.5))':
     dependencies:
       '@jridgewell/trace-mapping': 0.3.31
       '@vitest/spy': 5.1.2
       estree-walker: 3.0.3
       magic-string: 1.4.5
     optionalDependencies:
-      vite: 7.3.7(@types/node@22.20.5)
+      vite: 7.3.8(@types/node@22.20.5)
 
   '@vitest/spy@5.1.2': {}
 
@@ -1527,7 +1527,7 @@ snapshots:
 
   undici-types@6.21.0: {}
 
-  vite@7.3.7(@types/node@22.20.5):
+  vite@7.3.8(@types/node@22.20.5):
     dependencies:
       esbuild: 0.28.2
       fdir: 6.5.0(picomatch@4.0.7)
@@ -1539,10 +1539,10 @@ snapshots:
       '@types/node': 22.20.5
       fsevents: 2.3.3
 
-  vitest@5.1.2(@types/node@22.20.5)(vite@7.3.7(@types/node@22.20.5)):
+  vitest@5.1.2(@types/node@22.20.5)(vite@7.3.8(@types/node@22.20.5)):
     dependencies:
       '@types/chai': 5.2.3
-      '@vitest/mocker': 5.1.2(vite@7.3.7(@types/node@22.20.5))
+      '@vitest/mocker': 5.1.2(vite@7.3.8(@types/node@22.20.5))
       chai: 6.3.0
       es-module-lexer: 2.3.2
       expect-type: 1.4.0
@@ -1553,7 +1553,7 @@ snapshots:
       tinybench: 6.2.5
       tinyexec: 1.4.0
       tinyglobby: 0.2.17
-      vite: 7.3.7(@types/node@22.20.5)
+      vite: 7.3.8(@types/node@22.20.5)
       why-is-node-running: 3.2.1
     optionalDependencies:
       '@types/node': 22.20.5
