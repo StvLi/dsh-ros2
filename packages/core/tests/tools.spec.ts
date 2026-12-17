@@ -1737,10 +1737,12 @@ describe('ros2_workspace', () => {
     try {
       const relative = path.relative(process.cwd(), dir)
       const run = makeRun(() => ({ stdout: '' }))
-      const t = tool2('ros2_workspace', run, async (req: unknown) => {
+      const approval = async (req: unknown): Promise<string> => {
         reasons.push(String((req as { reason?: string }).reason ?? ''))
         return 'allowed-once'
-      })
+      }
+      const t = createRos2Tools({ run, approval }).find((x) => x.name === 'ros2_workspace')
+      if (!t) throw new Error('ros2_workspace not registered')
       const out = (await t.execute({ action: 'use', path: relative }, execStub)) as ToolResult
       expect(out.ok).toBe(true)
       expect((out.data as { sessionRosSetup: string }).sessionRosSetup).toBe(`source '${dir}/install/setup.bash' && `)
