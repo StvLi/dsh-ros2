@@ -2006,7 +2006,13 @@ function makeWorkspaceTool(deps: CoreToolDeps) {
       if (action === 'use') {
         const p = strOrUndefined(params.path) ?? ''
         if (!p) return toolError('ros2_workspace', 'ros2_workspace', 'MISSING_PARAM', 'use 需要 path（工作区根目录）')
-        const setup = path.join(p, 'install', 'setup.bash')
+        // Resolve once (round 39): the prefix is stored for the whole session
+        // and every later `bash -lc` runs in its own cwd, so a relative
+        // workspace path would name a different file (or none) depending on
+        // which tool ran next — and the prompt would show a relative path
+        // instead of the file bash will actually execute.
+        const root = path.resolve(p)
+        const setup = path.join(root, 'install', 'setup.bash')
         let exists = false
         try {
           await access(setup)
@@ -2033,7 +2039,7 @@ function makeWorkspaceTool(deps: CoreToolDeps) {
         // `bash -lc` (injection + path-with-space correctness hardening).
         setSessionRosSetup(`source ${shq(setup)} && `)
         return okResult('ros2_workspace', 'ros2_workspace', {
-          action: 'use', path: p, setup,
+          action: 'use', path: root, setup,
           sessionRosSetup: getSessionRosSetup(),
           note: '后续工具调用将使用该工作区（无需重启 DSH）',
         })
