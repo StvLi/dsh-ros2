@@ -10688,7 +10688,8 @@ Dec 17 20:04:15  dsh[2023]: dsh web: http://127.0.0.1:3080/?token=…
 - 开工 `ros2_env_check`：**6/6 `contentDrifted: true`、`stale: true`、`buildStale: []`**、`totalTools: 81`、`totalSkills: 9`、
   `visiblePackages: 454`、`visibleNodes: 0`；`setup.prefix = source /home/stvli/lite_delivery_aio/install/setup.bash &&`（explicit: true）。
   第三十九轮收工时也是 6/6 true（当时刚重建）——**这一轮的改动是在旧代码仍在内存里的前提下做的**。
-- 收工读数（合入 #139 并重建之后）：`buildStale: []`、6/6 `contentDrifted: true`、`stale: true`（见 §45.7）。
+- 收工读数（合入 #139 并重建之后）：`buildStale: []`、6/6 `contentDrifted: true`、`stale: true`（见 §45.7）；
+  合入 #139 后 push 触发的 **CI / CodeQL / Supply chain** 三个 run 全 **success**（`367818b`），本文档 PR #140 合入后的 push run 同样三绿（`4cd466c`）。
 
 ### 45.2 step 1 / 2：两条 open issue，仍是同一条对外邀约
 
@@ -10810,7 +10811,7 @@ resolveProfilePath:    /home/stvli/Desktop/embody_agent_ws/r40-profiles/testbot.
   `pnpm run build` + `pnpm run test` 都没暴露——与第三十九轮同一条教训（发 PR 前另跑 `-r run typecheck`）；
   ② **`gh pr edit --body-file` 在本机 gh 2.45 上报 Projects (classic) deprecation 错误（exit 1）**，改用
   `gh api -X PATCH repos/StvLi/dsh-ros2/pulls/139 -F body=@<file>` 成功更新 PR 描述。
-- 合入后 push 触发的 run：CI / CodeQL / Supply chain —— **status 见 §45.1 收工核对（三 run success）**。
+- 合入后 push 触发的 **CI / CodeQL / Supply chain** 三个 run 全 **success**（`367818b`；见 §45.1 收工读数）。
 
 ### 45.7 step 4：dsh-phoenix —— 通道形状仍未变，本轮把"已构建 ≠ 已加载"再量一遍
 
