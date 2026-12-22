@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import path from 'node:path'
 import { createRos2Tools } from '../src/tools.js'
 import { type RunFn, type ToolResult, type RosResult } from 'dsh-ros2-common'
 
@@ -73,6 +74,24 @@ describe('safety framework tools', () => {
     expect(out.ok).toBe(true)
     expect(out.data).toMatchObject({ jobId: 'job-1', status: 'started' })
     expect(started).toContain('safety_monitor/testbot')
+  })
+
+  it('robot_safety_start resolves an explicit relative profile path once (prompt = argv)', async () => {
+    const reasons: string[] = []
+    const approval = async (req: unknown) => {
+      reasons.push(String((req as { reason?: string }).reason ?? ''))
+      return 'allowed-once'
+    }
+    const jobs = { start() { return 'job-1' }, list: () => [], get: () => undefined }
+    const run = makeRun(() => ({ stdout: '' }))
+    const t = createRos2Tools({ run, approval, jobs }).find((x) => x.name === 'robot_safety_start')
+    if (!t) throw new Error('not registered')
+    const out = (await t.execute(
+      { robot: 'testbot', profile: 'r40-profiles/testbot.yaml' },
+      execStub,
+    )) as ToolResult
+    expect(out.ok).toBe(true)
+    expect(reasons[0]).toContain(path.resolve('r40-profiles/testbot.yaml'))
   })
 
   it('robot_safety_lock / unlock call the services with approval', async () => {
