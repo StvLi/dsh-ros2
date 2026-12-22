@@ -634,7 +634,7 @@ function makeBagPlayTool(deps: CoreToolDeps) {
     name: 'ros2_bag_play',
     description: 'Replay a rosbag into its topics (`ros2 bag play <path> [--topics ...] [--rate X] [--loop] [--start-offset S]`). Publishes to the graph — requires approval. Runs in the foreground for timeoutMs (default 60000 ms); raise it to let longer bags finish.',
     parameters: {
-      path: { type: 'string', required: true, description: 'Path to the bag directory.' },
+      path: { type: 'string', required: true, description: 'Path to the bag directory (a relative path is resolved once against this process\'s cwd and named in the prompt).' },
       topics: { type: 'string', default: '', description: 'Space-separated topics to replay (empty = all).' },
       rate: { type: 'number', default: 0, description: 'Replay rate multiplier (0 = original timing).' },
       loop: { type: 'boolean', default: false, description: 'Loop playback.' },
@@ -644,10 +644,15 @@ function makeBagPlayTool(deps: CoreToolDeps) {
     output: { schema: resultSchema, render: renderResult },
     async execute(args, exec) {
       const params = args as Record<string, unknown>
-      const path = strOrUndefined(params.path) ?? ''
-      if (!path) return toolError('ros2_bag_play', 'ros2_bag_play', 'MISSING_PARAM', 'path 必填')
+      const rawPath = strOrUndefined(params.path) ?? ''
+      if (!rawPath) return toolError('ros2_bag_play', 'ros2_bag_play', 'MISSING_PARAM', 'path 必填')
+      // Resolve the bag path ONCE: the approval prompt names the bag that will
+      // be replayed and the same absolute string goes to `ros2 bag play` (the
+      // child runs with the run seam's cwd — workspaceRoot, else process cwd),
+      // so a relative path cannot mean a different bag than the one displayed.
+      const bagPath = path.resolve(rawPath)
       const topics = strOrUndefined(params.topics)?.split(/\s+/).filter(Boolean) ?? []
-      const playArgs = ['bag', 'play', path, ...(topics.length ? ['--topics', ...topics] : [])]
+      const playArgs = ['bag', 'play', bagPath, ...(topics.length ? ['--topics', ...topics] : [])]
       const rate = numOrUndefined(params.rate) ?? 0
       if (rate > 0) playArgs.push('--rate', String(rate))
       if (params.loop === true) playArgs.push('--loop')
@@ -655,7 +660,7 @@ function makeBagPlayTool(deps: CoreToolDeps) {
       if (startOffset > 0) playArgs.push('--start-offset', String(startOffset))
       const command = `ros2 ${playArgs.join(' ')}`
       const approval = await requestApproval(deps, exec, 'ros2_bag_play',
-        `将回放 rosbag ${path} 到话题${topics.length ? `（${topics.join(', ')}）` : '（全部）'}。${params.loop ? '循环播放。' : ''}`)
+        `将回放 rosbag ${bagPath} 到话题${topics.length ? `（${topics.join(', ')}）` : '（全部）'}。${params.loop ? '循环播放。' : ''}`)
       if (!approval.allowed) return deniedResult('ros2_bag_play', command, approval.outcome)
       const res = await deps.run('ros2', playArgs, { timeoutMs: Math.max(10000, numOrUndefined(params.timeoutMs) ?? 60000) })
       if (!res.ok && res.timedOut) {
@@ -667,7 +672,7 @@ function makeBagPlayTool(deps: CoreToolDeps) {
       if (!res.ok) {
         return toolError('ros2_bag_play', command, res.error ?? 'COMMAND_FAILED', res.stderr.trim() || `exit ${res.exitCode ?? 'unknown'}`)
       }
-      return okResult('ros2_bag_play', command, { ok: true, replayed: path, command: 'ros2 bag play' })
+      return okResult('ros2_bag_play', command, { ok: true, replayed: bagPath, command: 'ros2 bag play' })
     },
   })
 }
