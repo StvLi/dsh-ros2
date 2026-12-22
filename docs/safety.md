@@ -301,6 +301,17 @@ Unicode TAG 块能把任意 ASCII 拼成一段显示为空白的文本（"ASCII 
     存进前缀 ⇒ 下一次工具调用 source 的可能是另一个文件（或直接找不到），提示里显示的
     也不是 bash 真正会执行的那个文件。现在 `use` 先 `path.resolve`：存在性检查、提示里
     的文件、写进会话前缀的字符串、返回的 `setup` 都是同一个绝对路径。
+- **显式路径参数也解析一次**（第四十轮）：同一句问句扫过档案/安全面剩下的四处——
+  `robot_register {dir}`（旧实现把调用方给的相对 `dir` 原样写进审批提示、原样传给
+  `--dir`，而 helper 的 cwd 是运行缝默认值 `workspaceRoot` 或进程 cwd ⇒ 提示里的
+  `profiles/<name>.yaml` 不是 helper 真正写入的目录；返回的 `written` 还是相对串，随后
+  被当作 safety_monitor 的 `--profile`）、`robot_load {dir}`（读的那一侧同样未解析，
+  与 register 写的可能不是同一个目录）、`ros2_zero_pose_semantics {out}`（提示写相对
+  `out`，helper 按自己的 cwd 落盘）、`robot_safety_start {profile}`（显式相对 `profile`
+  原样进提示与 `--profile` argv）。现在四处都在插件进程里 `path.resolve` **一次**：
+  提示里写的、传给 helper/子进程的、返回/持久化的都是同一个绝对路径；
+  `robot_topology` 的 `snapshot` / `learn` 审批提示也点名它写入的档案文件
+  （`~/.dsh-ros2/robots/<robot>.yaml`）。默认（未给 `dir` / `out` / `profile`）行为不变。
 - VLM 上传前**限大小**（第二十四轮）：上一条只回答了"是不是图片"，没回答"有多少"。
   头部判定通过之后，整个文件被 `readFile` 读进内存、base64（4/3）后一次性 POST——
   实测 300 MB 文件在 400 ms 内拉高 **~700 MB RSS**，再大就直接把宿主 agent 进程
