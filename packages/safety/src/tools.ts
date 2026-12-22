@@ -98,7 +98,7 @@ function makeRobotSafetyStartTool(deps: ToolDeps) {
       'Motion tools gate on /safety/state before executing.',
     parameters: {
       robot: { type: 'string', description: 'Robot profile name (registered via robot_register).' },
-      profile: { type: 'string', default: '', description: 'Explicit profile YAML path (default: load from robot profile).' },
+      profile: { type: 'string', default: '', description: 'Explicit profile YAML path (default: load from robot profile; a relative path is resolved once against this process\'s cwd and named in the prompt).' },
     },
     output: { schema: resultSchema, render: renderResult },
     async execute(args, exec) {
