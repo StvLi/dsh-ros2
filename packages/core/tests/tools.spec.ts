@@ -1889,6 +1889,30 @@ describe('approval prompts name the target that will actually be executed', () =
     expect(reasons[0]).toContain('bag1')
   })
 
+  it('ros2_bag_play resolves a relative bag path once (prompt = argv)', async () => {
+    const reasons: string[] = []
+    const seen: string[][] = []
+    const approval = async (req: unknown) => {
+      reasons.push(String((req as { reason?: string }).reason ?? ''))
+      return 'allowed-once'
+    }
+    const run = makeRun((bin, args) => {
+      seen.push([bin, ...args])
+      return { stdout: '' }
+    })
+    const t = createRos2Tools({ run, approval }).find((x) => x.name === 'ros2_bag_play')
+    if (!t) throw new Error('ros2_bag_play not registered')
+
+    const out = (await t.execute({ path: 'r40-fixtures/bag', timeoutMs: 10000 }, execStub)) as ToolResult
+    expect(out.ok).toBe(true)
+    const expected = path.resolve('r40-fixtures/bag')
+    expect(reasons[0]).toContain(expected)
+    // seen[0] = ['ros2', 'bag', 'play', <path>, ...]
+    const args0 = seen[0] ?? []
+    expect(args0[3]).toBe(expected)
+    expect((out.data as { replayed: string }).replayed).toBe(expected)
+  })
+
   it('ros2_topic_pub shows the payload it will publish, not an ellipsis', async () => {
     const { reasons, approval } = denyReason()
     const run = makeRun(() => ({ stdout: '' }))
