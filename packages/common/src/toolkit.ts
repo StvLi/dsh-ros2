@@ -730,7 +730,11 @@ export async function readSafetyState(deps: ToolDeps): Promise<{ running: boolea
 
 /** Locate a robot profile path (explicit path, or via robot_profile load). */
 export async function resolveProfilePath(deps: ToolDeps, robot: string, profile: string): Promise<string> {
-  if (profile) return profile
+  // An explicit `profile` path is resolved ONCE: the approval prompt names it
+  // and the same string becomes the `--profile` argv of a child whose cwd is
+  // the run seam default (workspaceRoot, else process cwd). An unresolved
+  // relative path could mean another file than the one the caller typed.
+  if (profile) return path.resolve(profile)
   // Fail closed on a name that could escape the profiles directory: the helper
   // would reject it anyway, but never spawn a lookup for an unsafe name.
   if (!isSafeProfileName(robot)) return ''

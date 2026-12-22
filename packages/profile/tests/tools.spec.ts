@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import path from 'node:path'
 import { createRos2Tools } from '../src/tools.js'
 import { type RunFn, type ToolResult, type RosResult } from 'dsh-ros2-common'
 
@@ -306,5 +307,97 @@ describe('robot_register approval names the profile path that will be written', 
     await toolWithApproval(approval).execute({ name: 'demo' }, execStub)
     expect(reasons[0]).toContain('~/.dsh-ros2/robots/demo.yaml')
     expect(reasons[0]).not.toContain('不是默认档案目录')
+  })
+})
+
+/**
+ * Round 40: an explicit path parameter is resolved ONCE — before the display
+ * surface (approval prompt) and the child-process surface (helper argv). The
+ * helper runs with the run seam's cwd (workspaceRoot, else process cwd), so an
+ * unresolved relative `dir` / `out` names a different directory than the call
+ * typed it against.
+ */
+describe('relative explicit paths are resolved once (prompt = argv)', () => {
+  function captureTool(name: string, run: RunFn, approval: (req: unknown) => Promise<string>) {
+    const t = createRos2Tools({ run, approval }).find((x) => x.name === name)
+    if (!t) throw new Error(`${name} not registered`)
+    return t
+  }
+
+  it('robot_register resolves a relative dir for both the prompt and --dir', async () => {
+    const reasons: string[] = []
+    const seen: string[][] = []
+    const approval = async (req: unknown) => {
+      reasons.push(String((req as { reason?: string }).reason ?? ''))
+      return 'allowed-once'
+    }
+    const expected = path.resolve('r40-profiles')
+    const run = makeRun((bin, args) => {
+      seen.push([bin, ...args])
+      return { stdout: JSON.stringify({ ok: true, written: path.join(expected, 'demo.yaml'), robot: { safety: { enabled: false } } }) }
+    })
+    const out = (await captureTool('robot_register', run, approval).execute(
+      { name: 'demo', dir: 'r40-profiles' },
+      execStub,
+    )) as ToolResult
+    expect(out.ok).toBe(true)
+    expect(reasons[0]).toContain(path.join(expected, 'demo.yaml'))
+    const args0 = seen[0] ?? []
+    const idx = args0.indexOf('--dir')
+    expect(idx).toBeGreaterThan(-1)
+    expect(args0[idx + 1]).toBe(expected)
+  })
+
+  it('robot_load resolves a relative dir for --dir (the same directory register wrote)', async () => {
+    const seen: string[][] = []
+    const run = makeRun((bin, args) => {
+      seen.push([bin, ...args])
+      return { stdout: JSON.stringify({ ok: true, robots: ['demo'], dir: path.resolve('r40-profiles') }) }
+    })
+    const out = await call('robot_load', run, { name: 'demo', dir: 'r40-profiles' })
+    expect(out.ok).toBe(true)
+    const args0 = seen[0] ?? []
+    const idx = args0.indexOf('--dir')
+    expect(idx).toBeGreaterThan(-1)
+    expect(args0[idx + 1]).toBe(path.resolve('r40-profiles'))
+  })
+
+  it('ros2_zero_pose_semantics resolves a relative out for prompt and --out', async () => {
+    const reasons: string[] = []
+    const seen: string[][] = []
+    const approval = async (req: unknown) => {
+      reasons.push(String((req as { reason?: string }).reason ?? ''))
+      return 'allowed-once'
+    }
+    const expected = path.resolve('r40-zp.yaml')
+    const run = makeRun((bin, args) => {
+      seen.push([bin, ...args])
+      return { stdout: JSON.stringify({ ok: true, written: expected }) }
+    })
+    const out = (await captureTool('ros2_zero_pose_semantics', run, approval).execute(
+      { action: 'confirm', customText: '双臂展开45度', out: 'r40-zp.yaml' },
+      execStub,
+    )) as ToolResult
+    expect(out.ok).toBe(true)
+    expect(reasons[0]).toContain(expected)
+    const args0 = seen[0] ?? []
+    const idx = args0.indexOf('--out')
+    expect(idx).toBeGreaterThan(-1)
+    expect(args0[idx + 1]).toBe(expected)
+  })
+
+  it('robot_topology approval names the profile file it writes', async () => {
+    const reasons: string[] = []
+    const approval = async (req: unknown) => {
+      reasons.push(String((req as { reason?: string }).reason ?? ''))
+      return 'denied'
+    }
+    const run = makeRun(() => ({ stdout: JSON.stringify({ ok: true }) }))
+    const out = (await captureTool('robot_topology', run, approval).execute(
+      { robot: 'demo', action: 'snapshot' },
+      execStub,
+    )) as ToolResult
+    expect(out.error?.code).toBe('APPROVAL_DENIED')
+    expect(reasons[0]).toContain('~/.dsh-ros2/robots/demo.yaml')
   })
 })
