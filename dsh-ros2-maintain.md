@@ -10650,3 +10650,246 @@ $ ros2_env_check
 9. **§6 的"留给运维"之外的一条本轮新账**：`pnpm run audit*` 三个脚本在本会话因 pnpm 的 deps 校验而 `ERR_SQLITE_ERROR`
    （§44.6）；若想让脚本本身在沙箱里可用，得让 pnpm 的依赖校验不触发 install，或给 store 一个工作区内路径——
    属环境问题，不是本仓库代码问题，下一轮若仍如此就继续用直跑 `pnpm audit`。
+
+## 45. 第四十轮维护（2026-12-23 04:16 CST / UTC 2026-12-22 20:16）
+
+> **2 open issue（#101 + #125，同一条对外邀约）→ step 2 复核（仍 deferred，"深度更新"前置条件未满足）→
+> step 5 安全扫描**：prod / dev / all 三条直跑 `pnpm audit` 全 0、CodeQL / Dependabot / secret-scanning 全 0、
+> 密钥与执行面全 0、审批调用面 30 处逐条看过、声明参数 83 工具 / 229 参数 / 从未被读 0。
+> **本轮一个真缺陷（同一句问句第四次扫过显式路径参数）**：F1 = 五处「调用方给的相对路径」在进入提示 / 子进程 argv
+> 之前没有解析一次（`robot_register {dir}`、`robot_load {dir}`、`ros2_zero_pose_semantics {out}`、
+> `robot_safety_start {profile}`、`ros2_bag_play {path}`），外加 `robot_topology` 的审批提示不点名它写入的档案文件。
+> PR **#139** 合入；用例 **604 → 611 passed**（+7 passed；+1 pty-skip 不变）。
+> 活进程仍是 **12-17 20:04** 那一代（PID 2023，`generation: 41`）：开工即 6/6 `contentDrifted: true`、
+> `buildStale: []` ⇒ 第三十九/四十轮的改动都只到「已进 main 与 lib/」，**没有进活进程**。
+
+### 45.1 起点与收工读数
+
+```text
+$ date -Is
+2026-12-23T04:16:48+08:00
+
+$ git status -sb && git log --oneline origin/main -1
+## main...origin/main
+e29c4b0 Merge pull request #138 from StvLi/docs/round-39-maintenance
+
+$ journalctl --user -u dsh-web --no-pager -n 6
+Dec 17 20:03:28  systemd: Stopping dsh-web.service …
+Dec 17 20:03:29  systemd: Stopped dsh-web.service
+-- Boot 006811e2c8f64a039265f3c38f95fdcf --
+Dec 17 20:04:06  systemd: Started dsh-web.service
+Dec 17 20:04:09  dsh[2023]: [dsh-phoenix] loaded (graceful restart + client reconnect + lifecycle)
+Dec 17 20:04:15  dsh[2023]: dsh web: http://127.0.0.1:3080/?token=…
+```
+
+- `~/tmp/dsh-phoenix-state.json`：`generation: 41`、`lifecycleState: running`、`goalId: null`、`pendingResume: false`、
+  `updatedAt: 1797509057726`（= **12-17 20:04:17.726 CST**，进程启动时写的）⇒ 自第三十九轮以后**没有任何重启**
+  （开工时距那次启动已 **5 天 8 小时**）。本会话仍跑在 PID 2023 那一代。
+- 开工 `ros2_env_check`：**6/6 `contentDrifted: true`、`stale: true`、`buildStale: []`**、`totalTools: 81`、`totalSkills: 9`、
+  `visiblePackages: 454`、`visibleNodes: 0`；`setup.prefix = source /home/stvli/lite_delivery_aio/install/setup.bash &&`（explicit: true）。
+  第三十九轮收工时也是 6/6 true（当时刚重建）——**这一轮的改动是在旧代码仍在内存里的前提下做的**。
+- 收工读数（合入 #139 并重建之后）：`buildStale: []`、6/6 `contentDrifted: true`、`stale: true`（见 §45.7）。
+
+### 45.2 step 1 / 2：两条 open issue，仍是同一条对外邀约
+
+| issue | 状态 | 判定 |
+| --- | --- | --- |
+| **#101**「Add dsh-ros2 to awesome-ai-plugins?」 | open，标签 `outreach` | **合理但不必要**：三条准入 §35.2 已逐条量过；动作在第三方仓库；维护者决定"先做一次深度更新再回应" |
+| **#125**「chore(outreach): respond to … after the next deep update (deferred)」 | open，标签 `outreach`，**deferred 不是 wontfix** | #101 的跟踪单；前置条件"深度更新"**仍未满足**（第三十六至四十轮全是修复轮） |
+
+- 本轮**没有**对这两个 issue 做任何对外动作；#101 是否作为重复项关闭、深度更新何时做：仍是维护者的决定。
+- 会话结论里显式列出（#125 的流程规则）：**对外邀约仍 deferred 在 #125，等待一次深度更新；本轮无外发动作。**
+
+### 45.3 §44.11 的交接验收（活进程自 12-17 起没换过）
+
+| §44.11 条目 | 本轮实测 |
+| --- | --- |
+| 1（#136/#137 未进活进程） | **仍未进**：开工即 6/6 `contentDrifted: true`，journal 自 12-17 20:04 无新行；三条行为指纹（`ros2_launch`/`ros2_colcon_build`/`ros2_workspace use`，要真审批或实调）仍待下一次重启后读 |
+| 2（`moveit_move {planOnly, trajectoryOut}` 提示含 `规划轨迹将写入`） | ⏳ 仍未测（要一次**真审批**，与前两轮相同） |
+| 3（`robot_safety_start` 失败措辞、后台结果里的 `pid`） | ⏳ 仍未测；本轮复核**新读**：`ros2_pkg_prefix {package:"dsh_ros2_safety"}` → `Package not found`（454 个可见包里仍没有它） |
+| 4（跨包审批提示扫描：profile / moveit / safety / vision 的 `PAYLOAD` 面） | **本轮收口**（静态逐条 + 测试）：30 个审批调用点全部看过，见 §45.5"跨包审批提示扫描" |
+| 5（`robot_register {dir}` 相对路径未解析） | **本轮收口**（PR #139，见 §45.4）；同类又扫出 4 处一并修掉 |
+| 6（`ros2_interface_create` 的 `outputRoot`） | 未变：默认空时诚实报 `NO_OUTPUT_ROOT`，已 `path.resolve` + 越界检查 |
+| 7（`buildStale` 安装形态不判） | 未变（无 `src/` ⇒ `checked: false`） |
+| 8（本地 vitest 5.0.5 vs 锁文件 5.1.2、#101/#125 载体） | 未变（vitest **5.0.5** 实测 / 锁文件 5.1.2；#101/#125 见 §45.2） |
+| 9（`pnpm run audit*` 环境问题） | 未变：`pnpm run audit` 仍因依赖状态检查失败（`runDepsStatusCheck`）；本轮继续直跑 `pnpm audit …` 三条 |
+
+### 45.4 F1（本轮核心）：显式路径参数解析一次——提示、argv、返回/持久化必须是同一个绝对路径
+
+**问句**（第三十九轮那条的延长线）：**"调用方给的相对路径，在进入提示和子进程 argv 之前解析过吗？"**
+
+**实测（旧代码，五处）**：
+
+| 工具 / 参数 | 旧行为 |
+| --- | --- |
+| `robot_register {dir}` | 相对 `dir` 原样进审批提示（`targetPath = dir + '/' + name.yaml`）与 `--dir` argv；helper 按自己的 cwd（运行缝默认值：`workspaceRoot` 或进程 cwd）落盘；返回的 `written` 也是相对串，随后被当作 safety_monitor 的 `--profile` |
+| `robot_load {dir}` | 相对 `dir` 原样传 `--dir`——与 `robot_register` 写的可能不是同一个目录 |
+| `ros2_zero_pose_semantics {out}` | 提示写相对 `out`，helper 按自己的 cwd 写文件 |
+| `robot_safety_start {profile}`（经 `resolveProfilePath`） | 显式相对 `profile` 原样进提示与 `--profile` argv |
+| `ros2_bag_play {path}` | 提示写相对 bag 路径，`ros2 bag play` 的 argv 也是原样串 |
+| `robot_topology`（`snapshot`/`learn`） | 提示只说「写入档案」，**没点名**它写入的档案文件 |
+
+**修法（PR #139，10 个提交）**：
+
+1. `packages/common/src/toolkit.ts` → `resolveProfilePath`：显式 `profile` 先 `path.resolve(profile)`。
+2. `packages/profile/src/tools.ts`：`robot_register` / `robot_load` 的 `dir`、`ros2_zero_pose_semantics` 的 `out` 各 `path.resolve` **一次**，
+   提示、helper argv、返回/持久化路径用同一个绝对串；`robot_topology` 的 `snapshot` / `learn` 提示点名
+   `~/.dsh-ros2/robots/<robot>.yaml`。
+3. `packages/core/src/tools.ts`：`ros2_bag_play` 的 `path` 解析一次；提示、argv、返回的 `replayed` 是同一个绝对串。
+4. `packages/safety/src/tools.ts`：`profile` 参数说明写明相对路径解析一次并在提示里点名（功能在 common）。
+5. `docs/safety.md`：新增这一面（并写清解析基准 = 插件进程 cwd，与 `ros2_interface_create` 的 `outputRoot`、
+   `ros2_workspace use` 一致，**不是** `workspaceRoot`；默认未给 `dir`/`out`/`profile` 的行为不变）。
+
+**对已构建 `lib/` 的探针**（`_maint/r40/built-probe.mjs`；审批 stub 返回 denied / run stub 只记录 argv，不写文件、不起子进程）：
+
+```text
+robot_register prompt: …并写入档案（/home/stvli/Desktop/embody_agent_ws/r40-profiles/demo.yaml）（调用方指定的 --dir，不是默认档案目录）…
+robot_register argv:   ["python3","…/robot_profile.py","register","--name","demo","--dir","/home/stvli/Desktop/embody_agent_ws/r40-profiles"]
+robot_load argv:       ["python3","…/robot_profile.py","load","--name","demo","--dir","/home/stvli/Desktop/embody_agent_ws/r40-profiles"]
+zero_pose prompt:      …写入配置文件（/home/stvli/Desktop/embody_agent_ws/r40-zp.yaml）。
+zero_pose argv:        ["python3","…/zero_pose_semantics.py","--action","confirm","--custom-text","双臂展开45度","--out","/home/stvli/Desktop/embody_agent_ws/r40-zp.yaml"]
+topology prompt:       将采集机器人「demo」当前节点/话题/服务聚合快照并写入档案（~/.dsh-ros2/robots/demo.yaml）。
+resolveProfilePath:    /home/stvli/Desktop/embody_agent_ws/r40-profiles/testbot.yaml
+```
+
+**可证伪**（把 `path.resolve` 改回原样；日志在 `_maint/r40/falsify.log`）：
+
+| 包 | 改动 | 结果 |
+| --- | --- | --- |
+| common | `resolveProfilePath` 改回 `return profile` | `names.spec.ts` **1 failed**（8 passed） |
+| profile | `dir`/`out` 改回原样 | `robot_register resolves a relative dir…` / `robot_load resolves a relative dir…` / `ros2_zero_pose_semantics resolves a relative out…` **3 failed**（17 passed） |
+| safety | common 源码改回 + **重建 common lib** 后再跑 | `robot_safety_start resolves an explicit relative profile path once` **1 failed**（10 passed） |
+| core | `bagPath` 改回 `rawPath` | `ros2_bag_play resolves a relative bag path once` **1 failed**（112 skipped） |
+
+> 测试陷阱（写下来）：`safety` / `profile` 的用例 import 的 `dsh-ros2-common` 指向**已构建的 lib**（workspace 链接），
+> 而各自包内的 `../src/tools.js` 是源码；所以对 common 的修复，`safety` 用例必须**先重建 common** 才会看到被撤销的效果
+> （本轮第一次没重建时 safety 误显示 11/11 全绿）。`core` 的用例对 `../src/tools.js` 是源码，改源码即刻生效。
+
+### 45.5 step 5：安全扫描（逐项）+ 跨包审批提示扫描
+
+| 面 | 本轮 | 与上轮 |
+| --- | --- | --- |
+| 供应链审计（直跑 `pnpm audit`） | prod **0** / dev-high **0** / all **0**（`No known vulnerabilities found` ×3） | 不变 |
+| **CodeQL open** | 开工 **0**；PR #139 的 CI **5/5 绿**（check 22/24、analyze js/py、CodeQL）；合入后 push 触发的 CI/CodeQL/Supply chain 见 §45.6 | 不变 |
+| **Dependabot open** | **0**（`?state=open` → `length 0`） | 不变 |
+| **secret-scanning alerts** | **0**（`gh api …/secret-scanning/alerts` → `[]`） | 不变 |
+| 密钥（tracked 文件，排除本文档/CHANGELOG） | **0**（`git grep -lIE … \| wc -l`） | 不变 |
+| Python 执行面（`shell=True`/`os.system`/`create_subprocess_shell`/`subprocess.call(`） | **0** | 不变 |
+| TS 执行面（`execSync`/`shell: true`/`eval(`/`new Function`） | **0** | 不变 |
+| 审批面调用行 | **30 调用 + 1 定义**（core 20 / profile 3 / safety 3 / moveit 2 / vision 2） | 不变（本轮没有新增审批点） |
+| 声明参数是否真被读（`_maint/r37/params-audit.mjs`） | **83 工具 / 229 参数 / 从未被读 0**（含 state 包） | 不变 |
+| `pnpm run audit` 脚本本身 | 仍失败（`runDepsStatusCheck` 环境问题，§45.3 第 9 条） | 不变 |
+| 本轮新代码自审 | ① 四处改动全是 `path.resolve`（无 fs、无 shell、无新子进程、无新依赖）；② 提示文本仍全过 `judgeApprovalPrompt`（2000 字节 + 控制/方向字符剥离）；③ 解析后传给 helper 的是同一个绝对串（`--dir`/`--out`/`--profile` 的 argv 已用探针核对）；④ 新用例夹具用仓库相对名（`r40-profiles`/`r40-zp.yaml`/`r40-fixtures`），不碰可预测 `/tmp` 名（第三十九轮 CodeQL #45 教训）；⑤ 工具数不变（profile 仍 4 个），无新工具/新参数 | — |
+
+**跨包审批提示扫描（§44.11 第 4 条，本轮收口）**：静态逐条读 30 个 `await requestApproval` 调用点（`packages/{core,profile,moveit,safety,vision}/src/tools.ts`）：
+
+| 包（条数） | 提示里点名了什么 |
+| --- | --- |
+| core（20） | 构建/安装/录制/launch 的 **cwd**（`resolveWorkingDirectory` 结果，第三十九轮）；`ros2_interface_create` 的 **filePath + 内容**；`ros2_install` 的 **来源 URL/路径 + 落地点**（自定义来源有单独措辞）；`ros2_bag_play` 的 **bag 路径**（本轮改为解析后绝对路径）；`ros2_topic_pub` 的 **消息载荷**（400 字符上限）；`ros2_run` 的 **完整命令行**；`ros2_service_call`/`ros2_action_send_goal` 的 **service/action + type + request/goal**；`ros2_param_set/delete`、`ros2_lifecycle`、`ros2_component`、`ros2_daemon`、`ros2_process_cleanup` 的 **目标与动作**；`ros2_screenshot`/`ros2_gui_observe`/`ros2_gui_interact` 的 **目录外路径 / 非白名单窗口**；`ros2_workspace` 的 **setup 文件**；`ros2_bag_record` 的 **写入目录 + output 是否相对**；`ros2_colcon_build`/`ros2_rosdep_install` 的 **cwd + 命令/dry-run** |
+| profile（3） | `ros2_zero_pose_semantics` 的 **三维/自定义载荷 + 输出文件**（本轮解析后绝对路径）；`robot_register` 的 **名字 + 目标档案路径**（本轮解析后绝对路径）；`robot_topology` 的 **机器人名 + 节点载荷 + 档案文件路径**（本轮新增路径） |
+| moveit（2） | 规划：**mode/group + `trajectoryOut` 目的地**（计划目录外会标注"创建/覆盖"）；执行：**mode/group + 运动校验摘要 + "将真实移动机器人"**（第三十八/三十五轮） |
+| safety（3） | `robot_safety_start` 的 **profile 路径**（本轮解析后绝对路径）；`robot_safety_lock` 的 **cause + detail**；`robot_safety_unlock` 的 **requestId + cause** |
+| vision（2） | `ros2_image_snapshot` 的 **目录外路径 + 覆盖说明**（目录内免审批）；`ros2_vision_set_key` 的 **密钥文件路径（~/.dsh-ros2/secrets.json，0600，仓库外）** |
+
+结论：没有再发现"提示说 X、执行 Y"的写入/发布面缺口；本轮修掉的 5 处路径就是扫描出来的全部。
+**只读**路径参数（`robot_register {urdf, srdf}`、`moveit_move {srdf}`、`ros2_bag_info {path}`、`ros2_gui_start {configFile}`、
+`ros2_vision_describe/ros2_vlm_analyze {imagePath}`、`robot_safety_arbitrate {frame}`）不在提示里被承诺，未动，记 §45.10 第 4 条。
+
+### 45.6 开发管理（分支 / 规范提交 / 真 PR / CI 绿 / 分支清理）
+
+| PR | 分支 | 提交 | 内容 |
+| --- | --- | --- | --- |
+| **#139** | `fix/round-40-explicit-path-resolution` | `fix(common)` · `fix(profile)` · `fix(safety)` · `test(common)` · `test(profile)` · `test(safety)` · `docs` · `fix(core)` · `test(core)` · `docs` | F1：`resolveProfilePath` / `robot_register` / `robot_load` / `ros2_zero_pose_semantics` / `robot_safety_start` / `ros2_bag_play` 的显式路径解析一次 + `robot_topology` 提示点名档案文件；新增用例 common 1 / profile 4 / safety 1 / core 1；`docs/safety.md` 两段 |
+
+- 本地 build + 全量 test + typecheck 全绿后推送（`fix/round-40-explicit-path-resolution`，10 个提交：`475ce32` `c4e5773` `127ad62`
+  `b41a993` `2825d9a` `69b161f` `398a867` `5a48703` `2fa4349` `dc24638`）。
+- **第一版推送后 CI 全绿（CodeQL 5 s / CI 41 s / check 22/24 36–41 s）**；随后补了 `ros2_bag_play` 的 `fix(core)` + `test(core)` + `docs`
+  三个提交（同一分支、不重写历史），复跑 **5/5 绿** → `--merge --delete-branch` 合入（`367818b`）；本地 `git branch -d` + `git fetch --prune` 清掉分支。
+- 提交规范：每个提交只做一件事（fix / test / docs 分开，测试提交可单独撤）；`fix(core)` 的 `bag_play` 改动与前面的 profile/safety 修复分开提交。
+- 两处本地操作细节：① **本地 `typecheck` 抓到了测试里的 `noUncheckedIndexedAccess` 报错**（`seen[0].indexOf` → `seen[0] ?? []`），
+  `pnpm run build` + `pnpm run test` 都没暴露——与第三十九轮同一条教训（发 PR 前另跑 `-r run typecheck`）；
+  ② **`gh pr edit --body-file` 在本机 gh 2.45 上报 Projects (classic) deprecation 错误（exit 1）**，改用
+  `gh api -X PATCH repos/StvLi/dsh-ros2/pulls/139 -F body=@<file>` 成功更新 PR 描述。
+- 合入后 push 触发的 run：CI / CodeQL / Supply chain —— **status 见 §45.1 收工核对（三 run success）**。
+
+### 45.7 step 4：dsh-phoenix —— 通道形状仍未变，本轮把"已构建 ≠ 已加载"再量一遍
+
+- **活进程自 12-17 20:04（PID 2023）以来没有被换过**（journal 无新行、`generation: 41`、`updatedAt` = 12-17 20:04:17.726）⇒
+  本轮的"加载"一侧**没有发生**；6/6 `contentDrifted: true` 是同一事实的机器可读读数。
+- **phoenix 自身健康**：`node --test` → **41/41 pass**（与上一轮相同）。
+- **调度通道本轮重测三个形状**（与 §44.8 对照，结论相同）：
+
+```text
+$ busctl --user call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.DBus.Peer Ping   → rc=0
+$ systemd-run --user --wait --unit=r40-p3 /bin/echo hi                                                  → rc=0（Memory peak: 256.0K）
+$ systemd-run --user --no-block --collect /bin/sh -c 'true'                                             → rc=1
+  Failed to connect to bus: No data available
+$ systemctl --user show dsh-web.service -p MainPID                                                      → Failed to connect to bus: No data available
+```
+
+  `buildRestartCommand()` 用的仍是**失败的那一形状**（`--no-block --collect`）；`busctl --user call` 仍能连上。
+  故 phoenix 在本会话里即便收到请求也 spawn 不起重启命令；本轮同样**不代为重启**（会切断写这份文档的会话，
+  且与既往四轮同一决定）。运维侧的一次性命令仍是：
+  `busctl --user call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager RestartUnit ss dsh-web.service replace`。
+- **"更新 + 测试"落在哪里**：① 构建：`pnpm -r run build` 9/9 Done；② 测试：全量 vitest **611 passed + 1 skipped** + typecheck 9/9；
+  ③ 对**已构建 `lib/`** 的探针（§45.4）验证的是磁盘上那份产物，而不是 `src/`；④ 收工 `ros2_env_check`：
+  **6/6 `contentDrifted: true`、`stale: true`、`buildStale: []`**、`totalTools: 81`、`totalSkills: 9`
+  ⇒ 磁盘 = 仓库（已构建），内存 = 12-17 的旧代码（未加载）。**别把这轮的修复当"已上线"引用。**
+
+### 45.8 用例与自检基线
+
+| 面 | 第三十九轮 | 第四十轮 |
+| --- | --- | --- |
+| vitest（全量，passed 列） | **604**（+ 1 pty-skip） | **611**（+ 1 pty-skip；**+7 passed**） |
+| 逐包 | common 239 / core 194(+1 skip) / vision 64 / dsh-ros2 30 / moveit 32 / state 19 / profile 16 / safety 10 | common **240**(+1) / core **195**(+1；+1 skip) / profile **20**(+4) / safety **11**(+1) / vision 64 / dsh-ros2 30 / moveit 32 / state 19 |
+| 新增用例来源 | #136：common 5 + core 4；#137：core 1 | #139：common 1（`resolveProfilePath` 相对路径）、profile 4（register dir / load dir / zero_pose out / topology 提示）、safety 1（start 提示）、core 1（bag_play） |
+| `typecheck` | 9/9 packages Done | **9/9 packages Done + root 脚本**（本地另跑；首轮因测试里的 `seen[0]` 索引报错，已修） |
+| Python 自检 | 101 + sidecar 19 | **101 不变**（本轮未改 Python）；sidecar `SELFTEST PASSED (19 scenarios)` |
+| 撤门实测（可证伪） | F1：common 5/44 红、core 3/4 红；F2：1 红 | common **1 红**、profile **3 红**、safety **1 红**（需先重建 common lib）、core **1 红**；日志 `_maint/r40/falsify.log` |
+| 本地 vitest 版本 | 5.0.5（锁文件 5.1.2） | **5.0.5（锁文件 5.1.2）**——漂移未变 |
+
+> 口径：`pnpm -r run test` 各包汇总相加（240 + 195 + 32 + 20 + 11 + 64 + 19 + 30 = 611 passed；core 另有 1 skipped）。
+
+### 45.9 结论与教训
+
+- **"解析一次"的规则还包括显式路径参数，不只是 cwd**；并且解析基准必须写出来：本轮五处都按"插件进程 cwd"解析，
+  与 `ros2_interface_create {outputRoot}` / `ros2_workspace use` 一致——**不是** `workspaceRoot`。参数说明与 `docs/safety.md` 都写明了。
+  判据：**任何字符串在进入展示面（提示）/ 子进程 argv / 返回或持久化面之前，先 `path.resolve` 一次，三处用同一个值。**
+- **跨包审批提示扫描一次做完比逐个修更有效**：30 个调用点列成表后，"谁点了名、谁没点名"一眼可见；本轮修掉的 5 处
+  全都在表里，没有第 6 处——这让结论可复核，而不是"大概都看过了"。
+- **"提示写了相对路径"不一定是错的，错的是它和子进程看到的不是同一个世界**：`run`/`spawn` 的 cwd 是
+  `resolveWorkingDirectory`（`workspaceRoot` 或进程 cwd），调用方在提示里看到的是进程 cwd 语义的字符串；两者在配置了
+  `workspaceRoot` 时会分叉。要证明这件事，必须对**已构建 `lib/`** 把提示与 argv 并排量出来（本轮探针）。
+- **跨包测试的 import 边界是个坑**：`safety`/`profile` 的用例 import `dsh-ros2-common` 解析到**已构建的 lib**，而包内
+  `../src/tools.js` 是源码——对 common 的修复，要**重建 lib** 才能让 safety 用例看到效果（本轮首次可证伪时 safety 误显示全绿）。
+  写"本地绿/红"结论前先确认测的是哪份代码。
+- **`build` + `test` 全绿 ≠ 类型没问题**（第三十九轮记过一次，本轮又踩一次）：新测试里的 `seen[0].indexOf` 在
+  `pnpm run build` + `pnpm run test` 下全绿，`-r run typecheck` 才报 `TS2532`。发 PR 前的固定步骤是 **build → test → typecheck**。
+- **工具链的小坑**：`gh pr edit` 在本机 gh 2.45 上因 Projects (classic) deprecation 直接失败；用 REST API `PATCH pulls/<n>` 可绕。
+- **活进程已连续 5 天多仍是 12-17 那一代**（`contentDrifted` 6/6 true）——这是环境/运维侧问题，不是本仓库代码问题；
+  每轮继续把"已构建 ≠ 已加载"写进交接，并在重启后按 §45.10 第 1 条的指纹验收。
+
+### 45.10 未闭环观测（写给下一轮，别当"已上线"引用）
+
+1. **活进程仍缺第三十九 + 第四十轮**（PID 2023，自 12-17 20:04 未换；开工即 6/6 `contentDrifted: true`、收工仍如此）。
+   重启后要读的行为指纹（只读即可的那几条 + 需真审批的几条）：
+   - 第三十九轮：#136 的 `ros2_launch {package, launch}`（不带 `cwd`）提示含 `cwd: /home/stvli/Desktop/harness_ws`
+     且不再有 `默认工作目录（插件 workspaceRoot）`；`ros2_colcon_build {packages: "demo"}` 提示是 `（cwd: <绝对路径>）`；
+     `ros2_workspace use {path: "<相对路径>"}` 返回 `setup`/`sessionRosSetup`/提示都是同一个绝对路径。
+   - 第四十轮：`robot_register {name, dir: "<相对名>"}` 的**审批提示**含解析后的绝对 `dir/<name>.yaml`，且 `--dir` 是同一绝对路径
+     （要真审批）；`robot_load {name, dir: "<相对名>"}` 的 helper argv `--dir` 绝对；`ros2_zero_pose_semantics {action:"confirm", out:"<相对名>"}`
+     提示与 `--out` 绝对；`robot_safety_start {robot, profile:"<相对名>"}` 提示与 `--profile` 绝对（需 `dsh_ros2_safety` 安装）；
+     `robot_topology {robot, action:"snapshot"}` 提示含 `~/.dsh-ros2/robots/<robot>.yaml`；`ros2_bag_play {path:"<相对名>"}` 提示与 argv 绝对。
+   - 重启通道（本会话内断的两种形状见 §45.7）：`busctl --user call … RestartUnit ss dsh-web.service replace`。
+2. **§43.11 第 1 条最后一条指纹**：`moveit_move {planOnly: true, trajectoryOut: <绝对路径>}` 提示含 `规划轨迹将写入`，仍未测（要真审批）。
+3. **§43.11 第 2 条**：`robot_safety_start` 失败措辞与后台结果里的 `pid` 仍未测（要真审批）；本机仍无 `dsh_ros2_safety` 包。
+4. **只读/非提示路径参数未做"解析一次"**：`robot_register {urdf, srdf}`、`moveit_move {srdf}`、`ros2_bag_info {path}`、
+   `ros2_gui_start {configFile}`、`ros2_vision_describe/ros2_vlm_analyze {imagePath}`、`robot_safety_arbitrate {frame}`——
+   提示里不承诺它们，读的语义仍是"helper 按运行缝 cwd 解析"。要不要像本轮一样统一 `path.resolve`（或改成 `workspaceRoot` 相对），
+   留给下一轮判断。
+5. **`~` 不做展开**：显式 `dir` / `out` / `profile` 传 `~/x` 时 `path.resolve('~/x')` 得到 `<进程 cwd>/~/x`（Python 侧同样不展开）——
+   提示与执行一致（不会指错文件），但可能出乎调用方意料；可选下一轮做展开或明确拒绝。
+6. **`ros2_interface_create` 的 `outputRoot`** 默认值行为（`workspaceRoot` 为空时直接 `NO_OUTPUT_ROOT`）未变。
+7. **`buildStale` 在安装形态下不判**（无 `src/` ⇒ `checked: false`）未变。
+8. **本地 vitest 5.0.5 vs 锁文件 5.1.2**、**#101/#125 两个载体**均未变（§45.2）。
+9. **`pnpm run audit*` 三个脚本**在本会话仍因依赖状态检查失败（§45.3 第 9 条）；继续直跑 `pnpm audit …`。
