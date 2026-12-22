@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import path from 'node:path'
 import { isSafePathComponent, isSafeProfileName } from '../src/names.js'
 import { resolveProfilePath, loadRobotProfile, type RunFn, type ToolDeps } from '../src/toolkit.js'
 
@@ -76,6 +77,14 @@ describe('profile resolution fails closed on unsafe names', () => {
     expect(seen).toHaveLength(0)
     expect(await resolveProfilePath(deps, 'lite', '')).toBe('/x.yaml')
     expect(seen).toHaveLength(1)
+  })
+
+  it('resolveProfilePath resolves a relative explicit path once (prompt = argv)', async () => {
+    seen.length = 0
+    // round 40: a relative explicit --profile path is resolved once, so the
+    // approval prompt and the child argv name the same absolute file
+    expect(await resolveProfilePath(deps, 'lite', 'r40-profiles/p.yaml')).toBe(path.resolve('r40-profiles/p.yaml'))
+    expect(seen).toHaveLength(0)
   })
 
   it('loadRobotProfile returns null for an unsafe name without spawning', async () => {
