@@ -85,16 +85,23 @@ function makeZeroPoseSemanticsTool(deps: ToolDeps) {
       elbow: { type: 'string', default: '', description: 'confirm: elbow aspect — forward (肘弯向前) | upward (肘弯向上).' },
       palm: { type: 'string', default: '', description: 'confirm: palm/camera-mount aspect — up | forward | down.' },
       customText: { type: 'string', default: '', description: 'confirm: free-text custom description (ignores arm/elbow/palm).' },
-      out: { type: 'string', default: '', description: 'confirm: output YAML path (default ~/.dsh-ros2/zero-pose.yaml).' },
+      out: { type: 'string', default: '', description: 'confirm: output YAML path (default ~/.dsh-ros2/zero-pose.yaml; a relative path is resolved once against this process\'s cwd and named in the prompt).' },
     },
     output: { schema: resultSchema, render: renderResult },
     async execute(args, exec) {
       const params = args as Record<string, unknown>
       const action = String(params.action ?? '')
       const command = `ros2_zero_pose_semantics action=${action}`
+      // `out` is a file the helper writes. Resolve it ONCE so the approval
+      // prompt and the `--out` handed to zero_pose_semantics.py name the same
+      // absolute file: the helper runs with the run seam's cwd (workspaceRoot,
+      // else the process's cwd), so an unresolved relative path could land in
+      // a directory other than the one the caller typed it against.
+      const outRaw = strOrUndefined(params.out)
+      const out = outRaw ? path.resolve(outRaw) : ''
       const reason = action === 'analyze'
         ? '将发布全零关节角、抓取离屏渲染帧并调用 VLM 分析零位姿态（需 /rviz/scene 与 vlm_node 在线）。'
-        : `将把零位语义（arm=${String(params.arm ?? '')} elbow=${String(params.elbow ?? '')} palm=${String(params.palm ?? '')}${params.customText ? ` custom=${String(params.customText)}` : ''}）写入配置文件（${strOrUndefined(params.out) ?? '~/.dsh-ros2/zero-pose.yaml'}）。`
+        : `将把零位语义（arm=${String(params.arm ?? '')} elbow=${String(params.elbow ?? '')} palm=${String(params.palm ?? '')}${params.customText ? ` custom=${String(params.customText)}` : ''}）写入配置文件（${out || '~/.dsh-ros2/zero-pose.yaml'}）。`
       const approval = await requestApproval(deps, exec, 'ros2_zero_pose_semantics', reason)
       if (!approval.allowed) return deniedResult('ros2_zero_pose_semantics', command, approval.outcome)
 
@@ -112,7 +119,7 @@ function makeZeroPoseSemanticsTool(deps: ToolDeps) {
         }
         if (customText) helperArgs.push('--custom-text', customText)
         else helperArgs.push('--arm', arm, '--elbow', elbow, '--palm', palm)
-        if (strOrUndefined(params.out)) helperArgs.push('--out', strOrUndefined(params.out)!)
+        if (out) helperArgs.push('--out', out)
       } else {
         return toolError('ros2_zero_pose_semantics', command, 'BAD_ACTION', `action 必须为 analyze|confirm`)
       }
@@ -138,7 +145,7 @@ function makeRobotRegisterTool(deps: ToolDeps) {
       urdf: { type: 'string', default: '', description: 'URDF file path (empty = fetch live /robot_description).' },
       srdf: { type: 'string', default: '', description: 'MoveIt SRDF path (empty = auto package scan).' },
       description: { type: 'string', default: '', description: 'Optional one-line robot description.' },
-      dir: { type: 'string', default: '', description: 'Profiles directory (default ~/.dsh-ros2/robots).' },
+      dir: { type: 'string', default: '', description: 'Profiles directory (default ~/.dsh-ros2/robots; a relative path is resolved once against this process\'s cwd and named in the prompt).' },
       startSafety: { type: 'boolean', default: true, description: 'Auto-launch the safety_monitor after registration (needs the dsh_ros2_safety package built + jobs service).' },
     },
     output: { schema: resultSchema, render: renderResult },
@@ -159,10 +166,17 @@ function makeRobotRegisterTool(deps: ToolDeps) {
       // destination the caller may have replaced — measured before this change:
       // `dir=/tmp/elsewhere` still produced the home-directory sentence.
       const dirOverride = strOrUndefined(params.dir)
-      const targetPath = dirOverride
-        ? `${dirOverride.replace(/\/+$/, '')}/${name}.yaml`
+      // Resolve the profiles directory ONCE: the approval prompt, the `--dir`
+      // handed to robot_profile.py and the `written` path it returns (which the
+      // safety_monitor is then started on) must name the same directory. The
+      // helper runs with the run seam's cwd (workspaceRoot, else process cwd),
+      // so an unresolved relative `dir` could resolve somewhere other than the
+      // directory the caller meant.
+      const profilesDir = dirOverride ? path.resolve(dirOverride) : ''
+      const targetPath = profilesDir
+        ? path.join(profilesDir, `${name}.yaml`)
         : `~/.dsh-ros2/robots/${name}.yaml`
-      const dirNote = dirOverride ? '（调用方指定的 --dir，不是默认档案目录）' : ''
+      const dirNote = profilesDir ? '（调用方指定的 --dir，不是默认档案目录）' : ''
       const approval = await requestApproval(deps, exec, 'robot_register',
         `将采集机器人「${name}」本体信息（URDF/关节/相机/MoveIt/零位语义）并写入档案（${targetPath}）${dirNote}${params.startSafety === false ? '' : '，随后自动拉起 safety_monitor'}。`)
       if (!approval.allowed) return deniedResult('robot_register', command, approval.outcome)
@@ -170,7 +184,7 @@ function makeRobotRegisterTool(deps: ToolDeps) {
       if (strOrUndefined(params.urdf)) helperArgs.push('--urdf', strOrUndefined(params.urdf)!)
       if (strOrUndefined(params.srdf)) helperArgs.push('--srdf', strOrUndefined(params.srdf)!)
       if (strOrUndefined(params.description)) helperArgs.push('--description', strOrUndefined(params.description)!)
-      if (strOrUndefined(params.dir)) helperArgs.push('--dir', strOrUndefined(params.dir)!)
+      if (profilesDir) helperArgs.push('--dir', profilesDir)
       const res = await deps.run('python3', helperArgs, { timeoutMs: 120000 })
       if (!res.ok && res.stdout.trim().length === 0) {
         return toolError('robot_register', command, res.error ?? 'COMMAND_FAILED',
@@ -244,7 +258,7 @@ function makeRobotLoadTool(deps: ToolDeps) {
       'Load a registered robot body profile as structured JSON (fast path — no discovery needed): URDF links/joints, TF root, cameras, MoveIt groups, zero-pose semantics. Empty name lists all profiles. Profiles come from robot_register.',
     parameters: {
       name: { type: 'string', default: '', description: 'Robot profile name (empty = list all).' },
-      dir: { type: 'string', default: '', description: 'Profiles directory (default ~/.dsh-ros2/robots).' },
+      dir: { type: 'string', default: '', description: 'Profiles directory (default ~/.dsh-ros2/robots; a relative path is resolved once against this process\'s cwd).' },
     },
     output: { schema: resultSchema, render: renderResult },
     async execute(args) {
@@ -255,9 +269,14 @@ function makeRobotLoadTool(deps: ToolDeps) {
           `机器人档案名只能包含字母/数字/._-（不得含路径分隔符或 ..），收到 ${JSON.stringify(name)}`)
       }
       const action = name ? 'load' : 'list'
+      // Same resolution as robot_register: the directory written by register
+      // and the directory read by load must be the same one for a relative
+      // `dir` (the helper resolves it against the run seam's cwd otherwise).
+      const dir = strOrUndefined(params.dir)
+      const profilesDir = dir ? path.resolve(dir) : ''
       const helperArgs = [commonScriptPath('robot_profile.py'), action]
       if (name) helperArgs.push('--name', name)
-      if (strOrUndefined(params.dir)) helperArgs.push('--dir', strOrUndefined(params.dir)!)
+      if (profilesDir) helperArgs.push('--dir', profilesDir)
       const command = `robot_load ${action === 'list' ? '(list)' : `name=${name}`}`
       const res = await deps.run('python3', helperArgs, { timeoutMs: 30000 })
       if (!res.ok && res.stdout.trim().length === 0) {
@@ -316,8 +335,8 @@ function makeRobotTopologyTool(deps: ToolDeps) {
         return okResult('robot_topology', command, parseJsonOrRaw(res.stdout))
       }
       const reason = action === 'snapshot'
-        ? `将采集机器人「${robot}」当前节点/话题/服务聚合快照并写入档案。`
-        : `将把节点 ${String(params.node ?? '')} 的功能与拓扑写入机器人「${robot}」档案（严格结构化）。`
+        ? `将采集机器人「${robot}」当前节点/话题/服务聚合快照并写入档案（~/.dsh-ros2/robots/${robot}.yaml）。`
+        : `将把节点 ${String(params.node ?? '')} 的功能与拓扑写入机器人「${robot}」档案（~/.dsh-ros2/robots/${robot}.yaml，严格结构化）。`
       const approval = await requestApproval(deps, exec, 'robot_topology', reason)
       if (!approval.allowed) return deniedResult('robot_topology', command, approval.outcome)
       const helperArgs = [commonScriptPath('robot_profile.py'), 'topology', '--name', robot, '--topology-action', action]
