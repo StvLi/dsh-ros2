@@ -311,7 +311,9 @@ Unicode TAG 块能把任意 ASCII 拼成一段显示为空白的文本（"ASCII 
   原样进提示与 `--profile` argv）。现在四处都在插件进程里 `path.resolve` **一次**：
   提示里写的、传给 helper/子进程的、返回/持久化的都是同一个绝对路径；
   `robot_topology` 的 `snapshot` / `learn` 审批提示也点名它写入的档案文件
-  （`~/.dsh-ros2/robots/<robot>.yaml`）。默认（未给 `dir` / `out` / `profile`）行为不变。
+  （`~/.dsh-ros2/robots/<robot>.yaml`）；同类的 `ros2_bag_play {path}` 也把提示里的
+  bag 路径与 `ros2 bag play` 的 argv 收成同一个绝对路径（返回的 `replayed` 也是）。
+  默认（未给 `dir` / `out` / `profile`）行为不变。
 - VLM 上传前**限大小**（第二十四轮）：上一条只回答了"是不是图片"，没回答"有多少"。
   头部判定通过之后，整个文件被 `readFile` 读进内存、base64（4/3）后一次性 POST——
   实测 300 MB 文件在 400 ms 内拉高 **~700 MB RSS**，再大就直接把宿主 agent 进程
