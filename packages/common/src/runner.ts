@@ -4,6 +4,7 @@ import path from 'node:path'
 import { accessSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { expandShellWord, parseSourceWord, resolveSourcePath } from './shellword.js'
+import { resolveInputPath } from './paths.js'
 import { ensurePrivateRuntimeDir, isUnderTempRoot } from './runtime-dir.js'
 import { ingressWarning, newIngressReport, sanitizeText, type IngressReport } from './ingress.js'
 import { noteEnvObservation } from './env-notes.js'
@@ -762,8 +763,11 @@ export function spawnJob(bin: string, args: string[], opts: SpawnJobOptions = {}
  * configured `workspaceRoot`, otherwise this process's cwd.
  */
 export function resolveWorkingDirectory(requested: string | undefined, workspaceRoot: string | undefined): string {
-  if (requested !== undefined && requested.length > 0) return path.resolve(requested)
-  if (workspaceRoot !== undefined && workspaceRoot.length > 0) return path.resolve(workspaceRoot)
+  // Round 41: `~/ws` is what an operator writes for the home directory; before
+  // this it resolved to `<cwd>/~/ws`, a literal `~` directory. Both the explicit
+  // `cwd` and the configured `workspaceRoot` get the same expansion + resolve.
+  if (requested !== undefined && requested.length > 0) return resolveInputPath(requested)
+  if (workspaceRoot !== undefined && workspaceRoot.length > 0) return resolveInputPath(workspaceRoot)
   return process.cwd()
 }
 
