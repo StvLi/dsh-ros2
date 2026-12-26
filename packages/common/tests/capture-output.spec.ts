@@ -163,4 +163,19 @@ describe('assessCaptureOutput', () => {
       await rm(dir, { recursive: true, force: true })
     }
   })
+
+  it('expands a leading ~ instead of creating a literal ~ directory under the capture dir', async () => {
+    // Round 41: `~/shot.png` used to be treated as a relative name and landed
+    // at `<captureDir>/~/shot.png` — silently confined, so no approval either.
+    const dir = await captureRoot()
+    try {
+      const verdict = await assessCaptureOutput('~/r41-capture-output.png', { captureDir: dir, extensions: PNG })
+      expect(verdict.ok).toBe(true)
+      if (!verdict.ok) return
+      expect(verdict.confined).toBe(false)
+      expect(verdict.path).toBe(path.join(os.homedir(), 'r41-capture-output.png'))
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
 })
