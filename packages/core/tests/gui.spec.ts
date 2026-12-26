@@ -758,4 +758,17 @@ describe('GUI child environment', () => {
       else process.env.DISPLAY = before
     }
   })
+
+  it('ros2_gui_start resolves a relative configFile once for -d (round 41)', async () => {
+    const { deps, spawnLog } = guiDeps({ envStdout: '' })
+    const out = (await tool(deps, 'ros2_gui_start').execute(
+      { app: 'rviz2', configFile: 'r41-fixtures/view.rviz' },
+      execStub,
+    )) as ToolResult
+    expect(out.ok).toBe(true)
+    const args = spawnLog[0]?.args ?? []
+    const idx = args.indexOf('-d')
+    expect(idx).toBeGreaterThan(-1)
+    expect(args[idx + 1]).toBe(path.resolve('r41-fixtures/view.rviz'))
+  })
 })
