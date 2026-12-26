@@ -421,3 +421,39 @@ describe('ros2_vision_doctor transport security', () => {
     })
   })
 })
+
+/**
+ * Round 41: `imagePath` is resolved once, against the plugin process's cwd.
+ * Before this the ROS node opened `image_path` relative to the run seam's cwd
+ * (workspaceRoot when configured), so the same relative string meant a
+ * different file than the sibling `ros2_vision_describe {imagePath}` — and
+ * `~/frame.jpg` was a literal `~` directory.
+ */
+describe('ros2_vlm_analyze resolves imagePath once (round 41)', () => {
+  it('passes an absolute image_path to the ROS node, with ~ expanded', async () => {
+    const seen: string[][] = []
+    const run = makeRun((bin, args) => {
+      seen.push([bin, ...args])
+      return { stdout: JSON.stringify({ ok: true, description: 'ok', elapsed_ms: 1 }) }
+    })
+    const out = await call('ros2_vlm_analyze', run, { imagePath: 'r41-fixtures/frame.jpg' })
+    expect(out.ok).toBe(true)
+    const expected = path.resolve('r41-fixtures/frame.jpg')
+    expect(seen[0]).toContain(`image_path:=${expected}`)
+    expect(out.command).toContain(expected)
+
+    seen.length = 0
+    await call('ros2_vlm_analyze', run, { imagePath: '~/frame.jpg' })
+    expect(seen[0]).toContain(`image_path:=${path.join(os.homedir(), 'frame.jpg')}`)
+  })
+})
+
+describe('ros2_image_snapshot treats ~ as home (round 41)', () => {
+  it('a ~/ name is out-of-dir (approval), not a literal ~ directory inside the capture dir', async () => {
+    const out = await call('ros2_image_snapshot', makeRun(() => ({ stdout: 'SHOULD NOT RUN' })), {
+      output: '~/r41-shot.jpg',
+    })
+    expect(out.ok).toBe(false)
+    expect(out.error?.code).toBe('APPROVAL_DENIED')
+  })
+})

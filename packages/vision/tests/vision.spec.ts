@@ -185,4 +185,29 @@ describe('ros2_vision_describe tool', () => {
       await rm(dir, { recursive: true, force: true })
     }
   })
+
+  // Round 41: the provider used to receive the caller's raw string, so a
+  // relative path was read relative to this process's cwd while the sibling
+  // `ros2_vlm_analyze {imagePath}` handed the same string to a child whose cwd
+  // is the run seam default (workspaceRoot when configured). One resolution
+  // now covers both tools; a leading `~` is expanded.
+  it('resolves a relative imagePath once before the provider reads it', async () => {
+    const execStub = { agent: { id: 'test' } } as never
+    const run = async () => ({ ok: true, command: '', stdout: '', stderr: '', exitCode: 0, timedOut: false, durationMs: 0 })
+    const seen: string[] = []
+    class RecordingVP implements VisionProvider {
+      readonly name = 'mock'
+      async describe(imagePath: string): Promise<string> {
+        seen.push(imagePath)
+        return 'ok'
+      }
+    }
+    const t = createRos2Tools({ run, vision: new RecordingVP() }).find((x) => x.name === 'ros2_vision_describe')
+    if (!t) throw new Error('ros2_vision_describe not registered')
+    const out = (await t.execute({ imagePath: 'r41-fixtures/frame.png' }, execStub)) as ToolResult
+    expect(out.ok).toBe(true)
+    expect(seen[0]).toBe(path.resolve('r41-fixtures/frame.png'))
+    expect(out.command).toContain(path.resolve('r41-fixtures/frame.png'))
+    expect((out.data as { imagePath: string }).imagePath).toBe(path.resolve('r41-fixtures/frame.png'))
+  })
 })
