@@ -46,6 +46,7 @@
  */
 import { lstat, realpath } from 'node:fs/promises'
 import path from 'node:path'
+import { expandUserPath } from './paths.js'
 
 export interface CaptureOutputOptions {
   /** Directory writable without approval (the tool's own capture directory). */
@@ -93,9 +94,14 @@ export async function assessCaptureOutput(
     return { ok: false, code: 'OUTPUT_EMPTY', reason: `输出路径为空：请给出文件名（相对${dirLabel}）或绝对路径` }
   }
 
-  const captureDir = path.resolve(opts.captureDir)
-  const absolute = path.isAbsolute(raw)
-  const target = absolute ? path.normalize(raw) : path.resolve(captureDir, raw)
+  const captureDir = path.resolve(expandUserPath(opts.captureDir))
+  // Round 41: a leading `~` is the home directory, not a directory literally
+  // named `~` under the capture dir. Expand BEFORE the absolute/relative
+  // decision so `~/shot.png` is treated like any other absolute path (it lands
+  // outside the capture dir → approval, and the prompt names it).
+  const expanded = expandUserPath(raw)
+  const absolute = path.isAbsolute(expanded)
+  const target = absolute ? path.normalize(expanded) : path.resolve(captureDir, expanded)
 
   // A RELATIVE name is documented as "a filename under the screenshot dir", so
   // climbing out of it with `..` is not a different location, it is a lie about

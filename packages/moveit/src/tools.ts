@@ -46,6 +46,7 @@ import {
   ensurePrivateRuntimeDir,
   assessCaptureOutput,
   defineRos2Tool,
+  resolveInputPath,
 } from 'dsh-ros2-common'
 
 /** Path to a helper script shipped with THIS package (scripts/). */
@@ -54,7 +55,12 @@ function scriptPath(name: string): string {
 }
 
 async function resolveSrdf(deps: ToolDeps, srdf: string, pkg: string): Promise<string> {
-  if (srdf) return srdf
+  // Round 41: an explicit SRDF path is a caller-supplied path like any other.
+  // It used to go to the helper raw, whose cwd is the run seam default
+  // (workspaceRoot when configured) — not the base the caller typed it
+  // against — and `~` was never expanded. Resolve it ONCE so the argv and the
+  // path the helper opens are the same absolute string.
+  if (srdf) return resolveInputPath(srdf)
   const scan = await deps.run('python3', [scriptPath('moveit_discover.py'), ...(pkg ? ['--package', pkg] : [])], { timeoutMs: 90000 })
   const info = scan.ok ? (parseJsonOrRaw(scan.stdout) as { packages?: { package: string; srdf: string }[] } | null) : null
   const hit = (info?.packages ?? []).find((p) => !pkg || p.package === pkg)
@@ -230,13 +236,14 @@ function makeMoveitDiscoverTool(deps: ToolDeps) {
       'Scans installed packages that ship an SRDF (config/*.srdf), parses planning groups and named states, and probes whether the standard move_group interfaces (/move_action, /execute_trajectory, /compute_cartesian_path, controller_manager) are online. Pass srdf to parse a specific file directly.',
     parameters: {
       package: { type: 'string', default: '', description: 'Restrict discovery to one package name (empty = scan all).' },
-      srdf: { type: 'string', default: '', description: 'Parse a specific SRDF file path directly (no package scan).' },
+      srdf: { type: 'string', default: '', description: 'Parse a specific SRDF file path directly (no package scan); a relative path is resolved once against this process\'s cwd and a leading ~ is expanded.' },
     },
     output: { schema: resultSchema, render: renderResult },
     async execute(args) {
       const params = args as Record<string, unknown>
       const pkg = strOrUndefined(params.package) ?? ''
-      const srdf = strOrUndefined(params.srdf) ?? ''
+      const srdfRaw = strOrUndefined(params.srdf) ?? ''
+      const srdf = srdfRaw ? resolveInputPath(srdfRaw) : ''
       const helperArgs = [scriptPath('moveit_discover.py')]
       if (pkg) helperArgs.push('--package', pkg)
       if (srdf) helperArgs.push('--srdf', srdf)
@@ -258,13 +265,13 @@ function makeMoveitStatusTool(deps: ToolDeps) {
     description:
       'Runtime status of the MoveIt stack (generic, read-only): whether the standard move_group interfaces (/move_action, /execute_trajectory, /compute_cartesian_path, controller_manager) are online, the current joint state (sample of /joint_states), and the SRDF planning frame. Optional srdf path.',
     parameters: {
-      srdf: { type: 'string', default: '', description: 'SRDF file path (optional; used for the planning frame).' },
+      srdf: { type: 'string', default: '', description: 'SRDF file path (optional; used for the planning frame); a relative path is resolved once against this process\'s cwd and a leading ~ is expanded.' },
     },
     output: { schema: resultSchema, render: renderResult },
     async execute(args) {
       const params = args as Record<string, unknown>
       const helperArgs = [scriptPath('moveit_status.py')]
-      if (strOrUndefined(params.srdf)) helperArgs.push('--srdf', strOrUndefined(params.srdf)!)
+      if (strOrUndefined(params.srdf)) helperArgs.push('--srdf', resolveInputPath(strOrUndefined(params.srdf)!))
       const command = `python3 ${helperArgs.join(' ')}`
       const res = await deps.run('python3', helperArgs, { timeoutMs: 45000 })
       if (!res.ok && res.stdout.trim().length === 0) {
@@ -283,7 +290,7 @@ function makeMotionValidateTool(deps: ToolDeps) {
       'Deterministic pre-execution motion validation (read-only, no motion): validate a planned trajectory / trajectoryOut artifact / motion proposal against the robot profile — joint limits (position/velocity/acceleration), NaN/Inf, joint names & group coverage, monotonic timestamps, duration, state freshness, optional pose workspace box, fingerprint + TTL. ' +
       'Deterministic and LLM-free (motion_validator.py). Collision/singularity are checked by MoveIt planning, not here. Pass robot to enable full limit checks: a profile that loads but declares no limits warns unless safety.require_limits, while a NAMED profile that cannot be read is refused (PROFILE_UNREADABLE) instead of being reported safe.',
     parameters: {
-      trajectory: { type: 'string', description: 'Path to a planned trajectory JSON (from moveit_move planOnly + trajectoryOut).' },
+      trajectory: { type: 'string', description: 'Path to a planned trajectory JSON (from moveit_move planOnly + trajectoryOut); a relative path is resolved once against this process\'s cwd and a leading ~ is expanded.' },
       robot: { type: 'string', default: '', description: 'Robot profile name (limits/group coverage/workspace from ~/.dsh-ros2/robots/<name>.yaml).' },
       mode: { type: 'string', default: 'trajectory', description: 'Motion mode for context (joint_abs/joint_rel/pose_abs/pose_rel/trajectory).' },
       group: { type: 'string', default: '', description: 'Planning group name (for group coverage, from the profile SRDF groups).' },
@@ -293,8 +300,11 @@ function makeMotionValidateTool(deps: ToolDeps) {
     output: { schema: resultSchema, render: renderResult },
     async execute(args) {
       const params = args as Record<string, unknown>
-      const trajectory = strOrUndefined(params.trajectory) ?? ''
-      if (!trajectory) return toolError('motion_validate', 'motion_validate', 'MISSING_PARAM', 'trajectory 必填')
+      const trajectoryRaw = strOrUndefined(params.trajectory) ?? ''
+      if (!trajectoryRaw) return toolError('motion_validate', 'motion_validate', 'MISSING_PARAM', 'trajectory 必填')
+      // Round 41: resolve once — the `lstat` guard, the validator argv and the
+      // displayed command must name the same file.
+      const trajectory = resolveInputPath(trajectoryRaw)
       const mode = strOrUndefined(params.mode) ?? 'trajectory'
       const group = strOrUndefined(params.group) ?? ''
       const robotName = strOrUndefined(params.robot) ?? ''
@@ -361,8 +371,8 @@ function makeMoveitMoveTool(deps: ToolDeps) {
       deltaPose: { type: 'string', default: '', description: 'pose_rel: "dx dy dz drx dry drz" relative offset.' },
       frame: { type: 'string', default: 'ee', description: 'pose_rel reference frame: ee (end-effector, default) or world.' },
       link: { type: 'string', default: '', description: 'EE link for pose modes (default: group chain tip from the SRDF).' },
-      trajectory: { type: 'string', default: '', description: 'trajectory: path to a trajectory JSON (from moveit_move planOnly + trajectoryOut).' },
-      srdf: { type: 'string', default: '', description: 'SRDF file path (default: discovered via package scan).' },
+      trajectory: { type: 'string', default: '', description: 'trajectory: path to a trajectory JSON (from moveit_move planOnly + trajectoryOut); a relative path is resolved once against this process\'s cwd and a leading ~ is expanded.' },
+      srdf: { type: 'string', default: '', description: 'SRDF file path (default: discovered via package scan); a relative path is resolved once against this process\'s cwd and a leading ~ is expanded.' },
       package: { type: 'string', default: '', description: 'MoveIt config package name to load the SRDF from.' },
       planOnly: { type: 'boolean', default: false, description: 'Plan only, do not execute.' },
       trajectoryOut: { type: 'string', default: '', description: 'Save the planned trajectory JSON here (with planOnly). A relative name lands in the plan directory ($TMPDIR/dsh-ros2-moveit); a path outside it is written only after approval and is named in the prompt. Must end with .json.' },
@@ -408,6 +418,12 @@ function makeMoveitMoveTool(deps: ToolDeps) {
         : undefined
       const timeoutSec = Math.max(10, Math.floor(numOrUndefined(params.timeoutMs) ?? 90000) / 1000)
       const timeoutMs = Math.max(30000, numOrUndefined(params.timeoutMs) ?? 90000) + 10000
+      // The trajectory path a caller hands to `mode: trajectory` is resolved
+      // ONCE here (round 41) so the lstat guard, `--trajectory`, and the
+      // validator all see the same absolute file — the helper's cwd is the run
+      // seam default, not the base a relative string was typed against.
+      const trajectoryRaw = strOrUndefined(params.trajectory) ?? ''
+      const trajectoryPath = trajectoryRaw ? resolveInputPath(trajectoryRaw) : ''
       const mkModeArgs = (extra: string[], execMode?: string) => {
         const a = [scriptPath('moveit_move.py'), '--mode', execMode ?? mode, '--group', group]
         if (srdf) a.push('--srdf', srdf)
@@ -417,7 +433,7 @@ function makeMoveitMoveTool(deps: ToolDeps) {
         if (strOrUndefined(params.deltaPose)) a.push('--delta-pose', strOrUndefined(params.deltaPose)!)
         if (strOrUndefined(params.frame) && mode === 'pose_rel') a.push('--frame', strOrUndefined(params.frame)!)
         if (strOrUndefined(params.link)) a.push('--link', strOrUndefined(params.link)!)
-        if (mode === 'trajectory') a.push('--trajectory', strOrUndefined(params.trajectory) ?? '')
+        if (mode === 'trajectory') a.push('--trajectory', trajectoryPath)
         a.push(...extra, '--timeout', String(timeoutSec))
         return a
       }
@@ -470,7 +486,7 @@ function makeMoveitMoveTool(deps: ToolDeps) {
       }
 
       // ── execution modes: plan → validate → approve → execute → verify ──
-      let planFile = strOrUndefined(params.trajectory) ?? ''
+      let planFile = trajectoryPath
       if (mode === 'trajectory') {
         const check = await checkTrajectoryFile(planFile)
         if (!check.ok) return toolError('moveit_move', command, check.code, check.reason)

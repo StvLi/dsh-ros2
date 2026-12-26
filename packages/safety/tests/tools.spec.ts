@@ -139,3 +139,25 @@ describe('tool inventory', () => {
     expect(names).toHaveLength(5)
   })
 })
+
+/**
+ * Round 41: the arbitration frame is a caller-supplied read path, resolved
+ * once like the write paths. Before this the raw string went to the helper,
+ * whose cwd is the run seam default (`workspaceRoot` when configured) — not
+ * the base a relative string was typed against.
+ */
+describe('explicit path inputs resolve once (round 41, read side)', () => {
+  it('robot_safety_arbitrate resolves a relative frame once for --frame', async () => {
+    const seen: string[][] = []
+    const run = makeRun((bin, args) => {
+      seen.push([bin, ...args])
+      return { stdout: JSON.stringify({ ok: true, verdict: 'safe', reason: 'ok', evidence: '', non_safe: false }) }
+    })
+    const out = await call('robot_safety_arbitrate', run, { cause: 'plan_change', frame: 'r41-fixtures/scene.jpg' })
+    expect(out.ok).toBe(true)
+    const args0 = seen[0] ?? []
+    const idx = args0.indexOf('--frame')
+    expect(idx).toBeGreaterThan(-1)
+    expect(args0[idx + 1]).toBe(path.resolve('r41-fixtures/scene.jpg'))
+  })
+})

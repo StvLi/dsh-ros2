@@ -46,6 +46,7 @@ import {
   tail,
   jsonOf,
   defineRos2Tool,
+  resolveInputPath,
 } from 'dsh-ros2-common'
 import { createVisionProvider } from './vision.js'
 import { classifyVisionTransport } from './transport.js'
@@ -119,13 +120,17 @@ function makeVisionDescribeTool(deps: VisionToolDeps) {
     name: 'ros2_vision_describe',
     description: 'Describe an image file with the configured multimodal model (Gemini/OpenAI, or mock). The type is decided by the file content, and a file above the 20 MiB inline budget is refused WITHOUT being read. API key resolution: config apiKey → ${ENV} reference → local secrets file (~/.dsh-ros2/secrets.json, written by ros2_vision_set_key). When no key is found the tool returns VLM_API_KEY_REQUIRED — ask the user for the key and store it with ros2_vision_set_key.',
     parameters: {
-      imagePath: { type: 'string', required: true, description: 'Path to a PNG/JPEG/WebP/GIF image (content-checked, max 20 MiB).' },
+      imagePath: { type: 'string', required: true, description: 'Path to a PNG/JPEG/WebP/GIF image (content-checked, max 20 MiB); a relative path is resolved once against this process\'s cwd and a leading ~ is expanded.' },
       prompt: { type: 'string', default: '', description: 'Optional instruction for the vision model.' },
     },
     output: { schema: resultSchema, render: renderResult },
     async execute(args, exec) {
       const params = args as Record<string, unknown>
-      const imagePath = String(params.imagePath)
+      // Round 41: resolve the image path once so the file the provider reads,
+      // the path in the result, and the sibling `ros2_vlm_analyze {imagePath}`
+      // (whose ROS node opens it relative to the run seam cwd) agree — and so
+      // `~/shot.png` is the home directory, not a literal `~` directory.
+      const imagePath = resolveInputPath(String(params.imagePath))
       const prompt = strOrUndefined(params.prompt) ?? 'Describe this image in detail, especially any robot/ROS visualization content (transforms, joint states, graphs, diagnostics).'
       const command = `vision describe ${imagePath}`
       // Prefer the apply-time provider (mock / already-constructed with a key);
@@ -165,7 +170,7 @@ function makeImageSnapshotTool(deps: VisionToolDeps) {
     description: 'Grab the latest frame from a sensor_msgs/Image or sensor_msgs/CompressedImage topic (e.g. /camera/image or /rviz/scene) and save it as JPEG. Headless image acquisition — no X11/screenshots, and NO custom ROS2 package needed (plain rclpy; works on any host with ROS2 sourced). Optional v4l fallback grabs a frame from a camera device via ffmpeg when the topic is silent. The saved file can be consumed by the Agent\'s own multimodal model directly. `output` defaults to the capture directory; a path outside it needs approval, and the destination must be a plain .jpg/.jpeg file (no symlinks, devices or directories).',
     parameters: {
       topic: { type: 'string', default: '/camera/image', description: 'Image topic to subscribe.' },
-      output: { type: 'string', default: '', description: 'Output JPEG path (default: $TMPDIR/dsh-ros2/snapshot_<ts>.jpg). A path outside the capture directory requires approval.' },
+      output: { type: 'string', default: '', description: 'Output JPEG path (default: $TMPDIR/dsh-ros2/snapshot_<ts>.jpg). A path outside the capture directory requires approval; a leading ~ is expanded to the home directory.' },
       timeoutMs: { type: 'number', default: 5000, description: 'How long to wait for a frame (ms).' },
       compressed: { type: 'boolean', default: false, description: 'Topic carries sensor_msgs/CompressedImage (true) instead of raw Image.' },
       v4l: { type: 'string', default: '', description: 'V4L2 device fallback (e.g. /dev/video0) — grabbed via ffmpeg when the topic yields nothing.' },
@@ -226,7 +231,7 @@ function makeVlmAnalyzeTool(deps: VisionToolDeps) {
     name: 'ros2_vlm_analyze',
     description: 'Analyze an image with the parallel VLM ROS2 node (OpenAI-compatible gateway). Two modes: (a) imagePath — send an image file via /vlm/describe; (b) useBridge — analyze the vlm_bridge_node\'s latest cached frame via /vlm_bridge/analyze_latest (no file, in-memory transfer; bridge holds the newest frame from its image topic). Requires the dsh_ros2_vlm package and a running vlm_node — when the pipeline is unavailable, fall back to ros2_image_snapshot + the Agent\'s own multimodal model.',
     parameters: {
-      imagePath: { type: 'string', default: '', description: 'Path to a JPEG/PNG image (mode a). Omit when useBridge is true.' },
+      imagePath: { type: 'string', default: '', description: 'Path to a JPEG/PNG image (mode a); a relative path is resolved once against this process\'s cwd and a leading ~ is expanded. Omit when useBridge is true.' },
       useBridge: { type: 'boolean', default: false, description: 'Analyze the bridge node\'s latest cached frame instead of a file (mode b).' },
       prompt: { type: 'string', default: '', description: 'Optional instruction for the vision model.' },
       model: { type: 'string', default: '', description: 'Optional model override (default: vlm_node model).' },
@@ -235,16 +240,21 @@ function makeVlmAnalyzeTool(deps: VisionToolDeps) {
     async execute(args) {
       const params = args as Record<string, unknown>
       const useBridge = params.useBridge === true
+      // Round 41: the ROS node opens `image_path` relative to the run seam's
+      // cwd (workspaceRoot when set), so a relative string used to mean a
+      // different file than the sibling `ros2_vision_describe {imagePath}`
+      // (which reads it from this process's cwd). Resolve once for both.
+      const resolvedImagePath = useBridge ? '' : resolveInputPath(String(params.imagePath))
       const rosArgs = ['run', 'dsh_ros2_vlm', useBridge ? 'vlm_bridge_call' : 'vlm_call', '--ros-args']
       if (useBridge) {
         if (strOrUndefined(params.prompt)) rosArgs.push('-p', `prompt:=${strOrUndefined(params.prompt)}`)
         if (strOrUndefined(params.model)) rosArgs.push('-p', `model:=${strOrUndefined(params.model)}`)
       } else {
-        rosArgs.push('-p', `image_path:=${String(params.imagePath)}`)
+        rosArgs.push('-p', `image_path:=${resolvedImagePath}`)
         if (strOrUndefined(params.prompt)) rosArgs.push('-p', `prompt:=${strOrUndefined(params.prompt)}`)
         if (strOrUndefined(params.model)) rosArgs.push('-p', `model:=${strOrUndefined(params.model)}`)
       }
-      const command = `ros2_vlm_analyze ${useBridge ? 'useBridge' : `imagePath=${String(params.imagePath)}`}`
+      const command = `ros2_vlm_analyze ${useBridge ? 'useBridge' : `imagePath=${resolvedImagePath}`}`
       const res = await deps.run('ros2', rosArgs, { timeoutMs: 90000 })
       const data = parseJsonOrRaw(res.stdout) as { ok?: boolean; error?: string; description?: string } | null
       const result = okResult('ros2_vlm_analyze', command, data as JsonValue)

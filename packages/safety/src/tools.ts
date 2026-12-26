@@ -40,6 +40,7 @@ import {
   tail,
   jsonOf,
   defineRos2Tool,
+  resolveInputPath,
 } from 'dsh-ros2-common'
 import {
   spawnRosJob,
@@ -190,7 +191,7 @@ function makeRobotSafetyArbitrateTool(deps: ToolDeps) {
       cause: { type: 'string', default: '', description: 'Preset trigger cause (plan_change/tracking_error/stall/feedback_loss/watchdog_critical/torque_spike/torque_overload/semantic_unsafe).' },
       taskContext: { type: 'string', default: '', description: 'Task context (JSON or text), e.g. {"task": "pick A to B"}.' },
       joints: { type: 'string', default: '', description: 'Joint state JSON, e.g. {"left_shoulder_pitch": 0.1}.' },
-      frame: { type: 'string', default: '', description: 'Fresh offscreen render frame path (recommended; empty = text-only arbitration).' },
+      frame: { type: 'string', default: '', description: 'Fresh offscreen render frame path (recommended; empty = text-only arbitration); a relative path is resolved once against this process\'s cwd and a leading ~ is expanded.' },
       prompt: { type: 'string', default: '', description: 'Prompt template override (default: docs/safety-handover.md §5; keep the JSON verdict contract).' },
     },
     output: { schema: resultSchema, render: renderResult },
@@ -200,7 +201,10 @@ function makeRobotSafetyArbitrateTool(deps: ToolDeps) {
       const rosArgs = ['run', 'dsh_ros2_safety', 'safety_vlm_arbitrate', '--cause', cause]
       if (strOrUndefined(params.taskContext)) rosArgs.push('--task-context', strOrUndefined(params.taskContext)!)
       if (strOrUndefined(params.joints)) rosArgs.push('--joints', strOrUndefined(params.joints)!)
-      if (strOrUndefined(params.frame)) rosArgs.push('--frame', strOrUndefined(params.frame)!)
+      // Round 41: the frame is a caller-supplied read path. The helper opens it
+      // relative to the run seam's cwd (workspaceRoot when set), not the base a
+      // relative string was typed against; resolve once here.
+      if (strOrUndefined(params.frame)) rosArgs.push('--frame', resolveInputPath(strOrUndefined(params.frame)!))
       if (strOrUndefined(params.prompt)) rosArgs.push('--prompt', strOrUndefined(params.prompt)!)
       const command = `robot_safety_arbitrate cause=${cause}`
       const res = await deps.run('ros2', rosArgs, { timeoutMs: 120000 })

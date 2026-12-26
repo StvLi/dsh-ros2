@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildRos2InstallDownloadCommand, createRos2Tools, type CoreToolDeps } from '../src/tools.js'
@@ -2106,5 +2106,90 @@ describe('every approval prompt is bounded and cannot redraw itself', () => {
       // Bidi overrides and invisible carriers: they redraw the sentence.
       expect(reason).not.toMatch(/[\u202a-\u202e\u2066-\u2069\u200b-\u200f]/)
     }
+  })
+})
+
+/**
+ * Round 41: explicit path inputs are resolved ONCE, against the plugin
+ * process's cwd — the read side too.
+ *
+ * Before this the raw string went to the child, whose cwd is the run seam
+ * default (`workspaceRoot` when configured). Measured consequence: the same
+ * relative name meant a different bag in `ros2_bag_info {path}` (run-seam cwd)
+ * than in `ros2_bag_play {path}` (process cwd, resolved in round 40). And `~`
+ * was never expanded anywhere — `~/bag` was a directory literally named `~`.
+ */
+describe('explicit path inputs resolve once (round 41, read side)', () => {
+  function captureRun(stdout = ''): { run: RunFn; seen: string[][] } {
+    const seen: string[][] = []
+    const run: RunFn = async (bin, args) => {
+      seen.push([bin, ...args])
+      return { ok: true, command: `${bin} ${args.join(' ')}`, stdout, stderr: '', exitCode: 0, timedOut: false, durationMs: 1 }
+    }
+    return { run, seen }
+  }
+
+  it('ros2_bag_info resolves a relative bag path once (argv = command = resolved)', async () => {
+    const { run, seen } = captureRun('Duration: 1s')
+    const t = createRos2Tools({ run }).find((x) => x.name === 'ros2_bag_info')
+    if (!t) throw new Error('ros2_bag_info not registered')
+    const out = (await t.execute({ path: 'r41-fixtures/bag' }, execStub)) as ToolResult
+    expect(out.ok).toBe(true)
+    const expected = path.resolve('r41-fixtures/bag')
+    // seen[0] = ['ros2', 'bag', 'info', <path>]
+    expect(seen[0]?.[3]).toBe(expected)
+    expect(out.command).toContain(expected)
+  })
+
+  it('ros2_bag_info expands a leading ~ to the home directory', async () => {
+    const { run, seen } = captureRun()
+    const t = createRos2Tools({ run }).find((x) => x.name === 'ros2_bag_info')
+    if (!t) throw new Error('ros2_bag_info not registered')
+    await t.execute({ path: '~/bags/demo' }, execStub)
+    expect(seen[0]?.[3]).toBe(path.join(homedir(), 'bags/demo'))
+  })
+
+  it('ros2_bag_play expands a leading ~ the same way (prompt = argv)', async () => {
+    const reasons: string[] = []
+    const seen: string[][] = []
+    const approval = async (req: unknown) => {
+      reasons.push(String((req as { reason?: string }).reason ?? ''))
+      return 'allowed-once'
+    }
+    const run: RunFn = async (bin, args) => {
+      seen.push([bin, ...args])
+      return { ok: true, command: '', stdout: '', stderr: '', exitCode: 0, timedOut: false, durationMs: 1 }
+    }
+    const t = createRos2Tools({ run, approval }).find((x) => x.name === 'ros2_bag_play')
+    if (!t) throw new Error('ros2_bag_play not registered')
+    const expected = path.join(homedir(), 'r41-bags/demo')
+    const out = (await t.execute({ path: '~/r41-bags/demo', timeoutMs: 10000 }, execStub)) as ToolResult
+    expect(out.ok).toBe(true)
+    expect(reasons[0]).toContain(expected)
+    expect(seen[0]?.[3]).toBe(expected)
+    expect((out.data as { replayed: string }).replayed).toBe(expected)
+  })
+
+  it('ros2_bag_record expands ~ for its --output instead of writing under cwd/~/…', async () => {
+    const reasons: string[] = []
+    const seen: string[][] = []
+    const approval = async (req: unknown) => {
+      reasons.push(String((req as { reason?: string }).reason ?? ''))
+      return 'allowed-once'
+    }
+    const run: RunFn = async (bin, args) => {
+      seen.push([bin, ...args])
+      return { ok: true, command: '', stdout: '', stderr: '', exitCode: 0, timedOut: false, durationMs: 1 }
+    }
+    const t = createRos2Tools({ run, approval }).find((x) => x.name === 'ros2_bag_record')
+    if (!t) throw new Error('ros2_bag_record not registered')
+    const expected = path.join(homedir(), 'r41-bag-out')
+    const out = (await t.execute({ topics: '/joint_states', output: '~/r41-bag-out', duration: 2 }, execStub)) as ToolResult
+    expect(out.ok).toBe(true)
+    expect(reasons[0]).toContain(expected)
+    const args0 = seen[0] ?? []
+    const idx = args0.indexOf('--output')
+    expect(idx).toBeGreaterThan(-1)
+    expect(args0[idx + 1]).toBe(expected)
   })
 })

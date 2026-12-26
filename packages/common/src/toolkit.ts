@@ -30,6 +30,7 @@ import { isWhitespace, isWordChar } from './chars.js'
 import { isSafeProfileName } from './names.js'
 import { applyIngress, boundToolData } from './ingress.js'
 import { collectEnvObservations } from './env-notes.js'
+import { resolveInputPath } from './paths.js'
 
 /** Execution seam injected by the plugin entry (real runner in prod, fake in tests). */
 export type RunFn = (bin: string, args: string[], opts?: RunOptions) => Promise<RosResult>
@@ -734,7 +735,8 @@ export async function resolveProfilePath(deps: ToolDeps, robot: string, profile:
   // and the same string becomes the `--profile` argv of a child whose cwd is
   // the run seam default (workspaceRoot, else process cwd). An unresolved
   // relative path could mean another file than the one the caller typed.
-  if (profile) return path.resolve(profile)
+  // Round 41: the same single resolution, now also expanding a leading `~`.
+  if (profile) return resolveInputPath(profile)
   // Fail closed on a name that could escape the profiles directory: the helper
   // would reject it anyway, but never spawn a lookup for an unsafe name.
   if (!isSafeProfileName(robot)) return ''

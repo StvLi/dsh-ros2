@@ -40,6 +40,7 @@ import {
   tail,
   jsonOf,
   defineRos2Tool,
+  resolveInputPath,
 } from 'dsh-ros2-common'
 import {
   spawnRosJob,
@@ -79,13 +80,13 @@ function makeZeroPoseSemanticsTool(deps: ToolDeps) {
       'confirm: record the user-approved choice (choice + description) to a YAML file (~/.dsh-ros2/zero-pose.yaml by default) that skills read back. Requires robot_state_publisher, the offscreen renderer publishing /rviz/scene, and vlm_node.',
     parameters: {
       action: { type: 'string', enum: ['analyze', 'confirm'], description: 'analyze: VLM-render calibration | confirm: record the user-approved choice.' },
-      urdf: { type: 'string', default: '', description: 'URDF file path for the description publisher (if /robot_description_abs is not already live).' },
+      urdf: { type: 'string', default: '', description: 'URDF file path for the description publisher (if /robot_description_abs is not already live); a relative path is resolved once against this process\'s cwd and a leading ~ is expanded.' },
       duration: { type: 'number', default: 8, description: 'Seconds to publish all-zero joints (analyze).' },
       arm: { type: 'string', default: '', description: 'confirm: arm aspect — lateral_raise (臂侧平举) | hanging (臂自然下垂).' },
       elbow: { type: 'string', default: '', description: 'confirm: elbow aspect — forward (肘弯向前) | upward (肘弯向上).' },
       palm: { type: 'string', default: '', description: 'confirm: palm/camera-mount aspect — up | forward | down.' },
       customText: { type: 'string', default: '', description: 'confirm: free-text custom description (ignores arm/elbow/palm).' },
-      out: { type: 'string', default: '', description: 'confirm: output YAML path (default ~/.dsh-ros2/zero-pose.yaml; a relative path is resolved once against this process\'s cwd and named in the prompt).' },
+      out: { type: 'string', default: '', description: 'confirm: output YAML path (default ~/.dsh-ros2/zero-pose.yaml; a relative path is resolved once against this process\'s cwd and named in the prompt; a leading ~ is expanded).' },
     },
     output: { schema: resultSchema, render: renderResult },
     async execute(args, exec) {
@@ -98,7 +99,7 @@ function makeZeroPoseSemanticsTool(deps: ToolDeps) {
       // else the process's cwd), so an unresolved relative path could land in
       // a directory other than the one the caller typed it against.
       const outRaw = strOrUndefined(params.out)
-      const out = outRaw ? path.resolve(outRaw) : ''
+      const out = outRaw ? resolveInputPath(outRaw) : ''
       const reason = action === 'analyze'
         ? '将发布全零关节角、抓取离屏渲染帧并调用 VLM 分析零位姿态（需 /rviz/scene 与 vlm_node 在线）。'
         : `将把零位语义（arm=${String(params.arm ?? '')} elbow=${String(params.elbow ?? '')} palm=${String(params.palm ?? '')}${params.customText ? ` custom=${String(params.customText)}` : ''}）写入配置文件（${out || '~/.dsh-ros2/zero-pose.yaml'}）。`
@@ -107,7 +108,9 @@ function makeZeroPoseSemanticsTool(deps: ToolDeps) {
 
       const helperArgs = [scriptPath('zero_pose_semantics.py'), '--action', action]
       if (action === 'analyze') {
-        if (strOrUndefined(params.urdf)) helperArgs.push('--urdf', strOrUndefined(params.urdf)!)
+        // Round 41: caller-supplied read paths are resolved once like the write
+        // paths (the helper's cwd is the run seam default, and `~` never expanded).
+        if (strOrUndefined(params.urdf)) helperArgs.push('--urdf', resolveInputPath(strOrUndefined(params.urdf)!))
         helperArgs.push('--duration', String(numOrUndefined(params.duration) ?? 8))
       } else if (action === 'confirm') {
         const arm = strOrUndefined(params.arm) ?? ''
@@ -142,10 +145,10 @@ function makeRobotRegisterTool(deps: ToolDeps) {
       'Also writes a generic `safety` section (URDF-derived velocity/effort limits; see docs/safety-handover.md) and, when startSafety is on, auto-launches the safety_monitor for the new profile. Use once per robot; afterwards robot_load returns it instantly.',
     parameters: {
       name: { type: 'string', description: 'Robot profile name (e.g. lite).' },
-      urdf: { type: 'string', default: '', description: 'URDF file path (empty = fetch live /robot_description).' },
-      srdf: { type: 'string', default: '', description: 'MoveIt SRDF path (empty = auto package scan).' },
+      urdf: { type: 'string', default: '', description: 'URDF file path (empty = fetch live /robot_description); a relative path is resolved once against this process\'s cwd and a leading ~ is expanded.' },
+      srdf: { type: 'string', default: '', description: 'MoveIt SRDF path (empty = auto package scan); a relative path is resolved once against this process\'s cwd and a leading ~ is expanded.' },
       description: { type: 'string', default: '', description: 'Optional one-line robot description.' },
-      dir: { type: 'string', default: '', description: 'Profiles directory (default ~/.dsh-ros2/robots; a relative path is resolved once against this process\'s cwd and named in the prompt).' },
+      dir: { type: 'string', default: '', description: 'Profiles directory (default ~/.dsh-ros2/robots; a relative path is resolved once against this process\'s cwd and named in the prompt; a leading ~ is expanded).' },
       startSafety: { type: 'boolean', default: true, description: 'Auto-launch the safety_monitor after registration (needs the dsh_ros2_safety package built + jobs service).' },
     },
     output: { schema: resultSchema, render: renderResult },
@@ -172,7 +175,7 @@ function makeRobotRegisterTool(deps: ToolDeps) {
       // helper runs with the run seam's cwd (workspaceRoot, else process cwd),
       // so an unresolved relative `dir` could resolve somewhere other than the
       // directory the caller meant.
-      const profilesDir = dirOverride ? path.resolve(dirOverride) : ''
+      const profilesDir = dirOverride ? resolveInputPath(dirOverride) : ''
       const targetPath = profilesDir
         ? path.join(profilesDir, `${name}.yaml`)
         : `~/.dsh-ros2/robots/${name}.yaml`
@@ -181,8 +184,12 @@ function makeRobotRegisterTool(deps: ToolDeps) {
         `将采集机器人「${name}」本体信息（URDF/关节/相机/MoveIt/零位语义）并写入档案（${targetPath}）${dirNote}${params.startSafety === false ? '' : '，随后自动拉起 safety_monitor'}。`)
       if (!approval.allowed) return deniedResult('robot_register', command, approval.outcome)
       const helperArgs = [commonScriptPath('robot_profile.py'), 'register', '--name', name]
-      if (strOrUndefined(params.urdf)) helperArgs.push('--urdf', strOrUndefined(params.urdf)!)
-      if (strOrUndefined(params.srdf)) helperArgs.push('--srdf', strOrUndefined(params.srdf)!)
+      // Round 41: `urdf` / `srdf` are caller-supplied read paths. The helper
+      // opens them relative to the run seam's cwd (workspaceRoot when set),
+      // which is not the base a relative string was typed against; resolve
+      // once here, with the leading `~` expanded.
+      if (strOrUndefined(params.urdf)) helperArgs.push('--urdf', resolveInputPath(strOrUndefined(params.urdf)!))
+      if (strOrUndefined(params.srdf)) helperArgs.push('--srdf', resolveInputPath(strOrUndefined(params.srdf)!))
       if (strOrUndefined(params.description)) helperArgs.push('--description', strOrUndefined(params.description)!)
       if (profilesDir) helperArgs.push('--dir', profilesDir)
       const res = await deps.run('python3', helperArgs, { timeoutMs: 120000 })
@@ -258,7 +265,7 @@ function makeRobotLoadTool(deps: ToolDeps) {
       'Load a registered robot body profile as structured JSON (fast path — no discovery needed): URDF links/joints, TF root, cameras, MoveIt groups, zero-pose semantics. Empty name lists all profiles. Profiles come from robot_register.',
     parameters: {
       name: { type: 'string', default: '', description: 'Robot profile name (empty = list all).' },
-      dir: { type: 'string', default: '', description: 'Profiles directory (default ~/.dsh-ros2/robots; a relative path is resolved once against this process\'s cwd).' },
+      dir: { type: 'string', default: '', description: 'Profiles directory (default ~/.dsh-ros2/robots; a relative path is resolved once against this process\'s cwd and a leading ~ is expanded).' },
     },
     output: { schema: resultSchema, render: renderResult },
     async execute(args) {
@@ -273,7 +280,7 @@ function makeRobotLoadTool(deps: ToolDeps) {
       // and the directory read by load must be the same one for a relative
       // `dir` (the helper resolves it against the run seam's cwd otherwise).
       const dir = strOrUndefined(params.dir)
-      const profilesDir = dir ? path.resolve(dir) : ''
+      const profilesDir = dir ? resolveInputPath(dir) : ''
       const helperArgs = [commonScriptPath('robot_profile.py'), action]
       if (name) helperArgs.push('--name', name)
       if (profilesDir) helperArgs.push('--dir', profilesDir)

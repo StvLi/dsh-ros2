@@ -314,6 +314,24 @@ Unicode TAG 块能把任意 ASCII 拼成一段显示为空白的文本（"ASCII 
   （`~/.dsh-ros2/robots/<robot>.yaml`）；同类的 `ros2_bag_play {path}` 也把提示里的
   bag 路径与 `ros2 bag play` 的 argv 收成同一个绝对路径（返回的 `replayed` 也是）。
   默认（未给 `dir` / `out` / `profile`）行为不变。
+- **读侧路径同样解析一次，并展开 `~`**（第四十一轮）：上一条只改了写/提示面，读路径
+  （`ros2_bag_info {path}`、`moveit_discover/status/moveit_move/motion_validate {srdf|trajectory}`、
+  `robot_register {urdf, srdf}`、`ros2_zero_pose_semantics {urdf}`、
+  `robot_safety_arbitrate {frame}`、`ros2_vision_describe/ros2_vlm_analyze {imagePath}`、
+  `ros2_gui_start {configFile}`）仍把原始字符串交给 helper，而 helper 的 cwd 是运行缝
+  默认值（配置了 `workspaceRoot` 时就是它，**不是**插件进程 cwd）。实测后果：
+  `ros2_bag_info {path: "rel"}` 与 `ros2_bag_play {path: "rel"}` 对同一个相对串解析到
+  两个不同目录；`ros2_vision_describe`（TS 侧读文件）与 `ros2_vlm_analyze`（ROS 节点读）
+  同样分叉。另一个缺陷是 `~` 从不展开：`~/x` 被 `path.resolve` 成 `<cwd>/~/x`，
+  会真的创建一个名为 `~` 的目录（截图/取帧/录制/计划输出、`dir`/`out`/`profile` 全部如此）。
+  现在全部显式路径参数（读和写）都走同一个 `resolveInputPath`（`packages/common/src/paths.ts`）：
+  **只展开整段的 `~` / `~/…`（`~user`、`~+`、`~-` 不猜），再按插件进程 cwd `path.resolve`
+  一次**；提示、子进程 argv、返回/持久化的都是这个绝对串。
+  同一函数也用于 `resolveWorkingDirectory`（显式 `cwd` 与配置的 `workspaceRoot`）、
+  `assessCaptureOutput`（`~/shot.png` 因此是绝对路径 → 落在取帧目录外 → 要审批，
+  而不是安静写进 `<captureDir>/~/shot.png`）。
+  仍按 **cwd 相对** 语义保留的只有 `ros2_rosdep_check/install {paths}`（其含义就是
+  "相对 `cwd` 的工作区路径"，审批提示里已点名解析后的 `cwd`）。
 - VLM 上传前**限大小**（第二十四轮）：上一条只回答了"是不是图片"，没回答"有多少"。
   头部判定通过之后，整个文件被 `readFile` 读进内存、base64（4/3）后一次性 POST——
   实测 300 MB 文件在 400 ms 内拉高 **~700 MB RSS**，再大就直接把宿主 agent 进程
