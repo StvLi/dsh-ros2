@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import path from 'node:path'
+import { homedir } from 'node:os'
 import { createRos2Tools } from '../src/tools.js'
 import { type RunFn, type ToolResult, type RosResult } from 'dsh-ros2-common'
 
@@ -399,5 +400,89 @@ describe('relative explicit paths are resolved once (prompt = argv)', () => {
     )) as ToolResult
     expect(out.error?.code).toBe('APPROVAL_DENIED')
     expect(reasons[0]).toContain('~/.dsh-ros2/robots/demo.yaml')
+  })
+})
+
+/**
+ * Round 41: read-side path inputs resolve ONCE too, and a leading `~` is
+ * expanded. Before this `urdf`/`srdf` went to the helper raw (its cwd is the
+ * run seam default = configured workspaceRoot) and `~/x` became a literal
+ * directory named `~` under the cwd.
+ */
+describe('explicit read paths resolve once (round 41)', () => {
+  function toolByName(name: string, run: RunFn, approval: (req: unknown) => Promise<string>) {
+    const t = createRos2Tools({ run, approval }).find((x) => x.name === name)
+    if (!t) throw new Error(`${name} not registered`)
+    return t
+  }
+
+  it('robot_register resolves a relative urdf once for --urdf', async () => {
+    const seen: string[][] = []
+    const approval = async () => 'allowed-once'
+    const run = makeRun((bin, args) => {
+      seen.push([bin, ...args])
+      return { stdout: JSON.stringify({ ok: true, written: path.join(path.resolve('r40-profiles'), 'demo.yaml'), robot: { safety: { enabled: false } } }) }
+    })
+    const out = (await toolByName('robot_register', run, approval).execute(
+      { name: 'demo', urdf: 'r41-fixtures/lite.urdf', dir: 'r40-profiles' },
+      execStub,
+    )) as ToolResult
+    expect(out.ok).toBe(true)
+    const args0 = seen[0] ?? []
+    const idx = args0.indexOf('--urdf')
+    expect(idx).toBeGreaterThan(-1)
+    expect(args0[idx + 1]).toBe(path.resolve('r41-fixtures/lite.urdf'))
+  })
+
+  it('robot_register resolves a relative srdf once for --srdf', async () => {
+    const seen: string[][] = []
+    const approval = async () => 'allowed-once'
+    const run = makeRun((bin, args) => {
+      seen.push([bin, ...args])
+      return { stdout: JSON.stringify({ ok: true, written: path.join(path.resolve('r40-profiles'), 'demo.yaml'), robot: { safety: { enabled: false } } }) }
+    })
+    await toolByName('robot_register', run, approval).execute(
+      { name: 'demo', srdf: '~/r41-fixtures/lite.srdf', dir: 'r40-profiles' },
+      execStub,
+    )
+    const args0 = seen[0] ?? []
+    const idx = args0.indexOf('--srdf')
+    expect(idx).toBeGreaterThan(-1)
+    expect(args0[idx + 1]).toBe(path.join(homedir(), 'r41-fixtures/lite.srdf'))
+  })
+
+  it('robot_load expands ~ for --dir', async () => {
+    const seen: string[][] = []
+    const run = makeRun((bin, args) => {
+      seen.push([bin, ...args])
+      return { stdout: JSON.stringify({ ok: true, robot: {} }) }
+    })
+    const out = (await toolByName('robot_load', run, async () => 'allowed-once').execute(
+      { name: 'demo', dir: '~/r41-profiles' },
+      execStub,
+    )) as ToolResult
+    expect(out.ok).toBe(true)
+    const args0 = seen[0] ?? []
+    const idx = args0.indexOf('--dir')
+    expect(idx).toBeGreaterThan(-1)
+    expect(args0[idx + 1]).toBe(path.join(homedir(), 'r41-profiles'))
+  })
+
+  it('ros2_zero_pose_semantics analyze resolves a relative urdf once for --urdf', async () => {
+    const seen: string[][] = []
+    const approval = async () => 'allowed-once'
+    const run = makeRun((bin, args) => {
+      seen.push([bin, ...args])
+      return { stdout: JSON.stringify({ ok: true, description: '双臂侧平举' }) }
+    })
+    const out = (await toolByName('ros2_zero_pose_semantics', run, approval).execute(
+      { action: 'analyze', urdf: 'r41-fixtures/lite.urdf', duration: 2 },
+      execStub,
+    )) as ToolResult
+    expect(out.ok).toBe(true)
+    const args0 = seen[0] ?? []
+    const idx = args0.indexOf('--urdf')
+    expect(idx).toBeGreaterThan(-1)
+    expect(args0[idx + 1]).toBe(path.resolve('r41-fixtures/lite.urdf'))
   })
 })
