@@ -539,3 +539,83 @@ describe('tool inventory', () => {
     expect(names).toHaveLength(4)
   })
 })
+
+/**
+ * Round 41: every explicit path input is expanded and resolved ONCE against
+ * the plugin process's cwd — the read side (`srdf`, `trajectory`) too.
+ *
+ * Before this those strings went to the helper raw, and the helper's cwd is
+ * the run seam default (`workspaceRoot` when configured), not the base the
+ * caller typed them against; `~` was never expanded anywhere.
+ */
+describe('explicit path inputs resolve once (round 41, read side)', () => {
+  it('moveit_discover resolves a relative srdf once (argv = resolved)', async () => {
+    const seen: string[][] = []
+    const run = makeRun((bin, args) => {
+      seen.push([bin, ...args])
+      return { stdout: JSON.stringify({ groups: {}, named_states: {}, online: {} }) }
+    })
+    await call('moveit_discover', run, { srdf: 'r41-fixtures/robot.srdf' })
+    const expected = path.resolve('r41-fixtures/robot.srdf')
+    const args0 = seen[0] ?? []
+    const idx = args0.indexOf('--srdf')
+    expect(idx).toBeGreaterThan(-1)
+    expect(args0[idx + 1]).toBe(expected)
+  })
+
+  it('moveit_status resolves a relative srdf once (argv = resolved)', async () => {
+    const seen: string[][] = []
+    const run = makeRun((bin, args) => {
+      seen.push([bin, ...args])
+      return { stdout: JSON.stringify({ online: {}, joint_state: {}, planning_frame: 'world' }) }
+    })
+    await call('moveit_status', run, { srdf: '~/r41-fixtures/robot.srdf' })
+    const args0 = seen[0] ?? []
+    const idx = args0.indexOf('--srdf')
+    expect(idx).toBeGreaterThan(-1)
+    expect(args0[idx + 1]).toBe(path.join(os.homedir(), 'r41-fixtures/robot.srdf'))
+  })
+
+  it('motion_validate resolves a relative trajectory once (lstat + validator argv)', async () => {
+    const { dir, file } = await realTrajectory()
+    try {
+      const rel = path.relative(process.cwd(), file)
+      const seen: string[][] = []
+      const run = makeRun((bin, args) => {
+        seen.push([bin, ...args])
+        if (args.join(' ').includes('motion_validator.py')) {
+          return { stdout: JSON.stringify({ safe: true, status: 'pass', checks: {}, errors: [], fingerprint: 'fp', validated_at_ms: 1, ttl_ms: 2000 }) }
+        }
+        return { stdout: '' }
+      })
+      const out = await call('motion_validate', run, { trajectory: rel })
+      expect(out.ok).toBe(true)
+      const validatorCall = seen.find((a) => a.join(' ').includes('motion_validator.py')) ?? []
+      const idx = validatorCall.indexOf('--trajectory')
+      expect(idx).toBeGreaterThan(-1)
+      expect(validatorCall[idx + 1]).toBe(file)
+      expect(out.command).toContain(file)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('moveit_move trajectory mode resolves a relative trajectory once (--trajectory = resolved)', async () => {
+    const { dir, file } = await realTrajectory()
+    try {
+      const rel = path.relative(process.cwd(), file)
+      const calls: string[] = []
+      const run = moveitFlowRun({ calls })
+      const approval = async () => 'allowed-once'
+      const t = createRos2Tools({ run, approval }).find((x) => x.name === 'moveit_move')
+      if (!t) throw new Error('moveit_move not registered')
+      const out = (await t.execute({ mode: 'trajectory', group: 'right_arm', trajectory: rel }, execStub)) as ToolResult
+      expect(out.ok).toBe(true)
+      const moveCalls = calls.filter((c) => c.includes('moveit_move.py'))
+      expect(moveCalls.length).toBeGreaterThan(0)
+      for (const c of moveCalls) expect(c).toContain(`--trajectory ${file}`)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+})
