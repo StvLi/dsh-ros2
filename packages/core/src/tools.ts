@@ -61,6 +61,8 @@ import {
   seamOptionsFor,
   captureSourcedEnv,
   noteEnvObservation,
+  resolveInputPath,
+  expandUserPath,
 } from 'dsh-ros2-common'
 
 /** Path to a helper script shipped with THIS package (scripts/). */
@@ -500,7 +502,7 @@ function makeInterfaceCreateTool(deps: CoreToolDeps) {
       if (outputRoot.length === 0) {
         return toolError('ros2_interface_create', command, 'NO_OUTPUT_ROOT', '需要 outputRoot 参数或配置 workspaceRoot')
       }
-      const base = path.resolve(outputRoot)
+      const base = resolveInputPath(outputRoot)
       const filePath = path.resolve(base, pkg, kind, `${name}.${kind}`)
       if (filePath !== base && !filePath.startsWith(`${base}${path.sep}`)) {
         return toolError('ros2_interface_create', command, 'PATH_ESCAPE', '路径越界被拒绝')
@@ -590,7 +592,10 @@ function makeBagRecordTool(deps: CoreToolDeps) {
       const params = args as Record<string, unknown>
       const topics = strOrUndefined(params.topics)?.split(/\s+/).filter(Boolean) ?? []
       const duration = Math.max(1, Math.min(3600, numOrUndefined(params.duration) ?? 30))
-      const output = strOrUndefined(params.output) ?? `rosbag2_${Date.now()}`
+      // Round 41: `~/bag` is the home directory, not a literal `~` directory
+      // under the record cwd. A plain relative name still lands under `cwd`
+      // (that is the documented contract, and the prompt says so).
+      const output = expandUserPath(strOrUndefined(params.output) ?? `rosbag2_${Date.now()}`)
       const recordArgs = ['bag', 'record', ...topics, '--output', output]
       const command = `ros2 ${recordArgs.join(' ')} (duration ${duration}s)`
       if (topics.length === 0) return toolError('ros2_bag_record', command, 'NO_TOPICS', '需要至少一个 topic')
@@ -650,7 +655,9 @@ function makeBagPlayTool(deps: CoreToolDeps) {
       // be replayed and the same absolute string goes to `ros2 bag play` (the
       // child runs with the run seam's cwd — workspaceRoot, else process cwd),
       // so a relative path cannot mean a different bag than the one displayed.
-      const bagPath = path.resolve(rawPath)
+      // Round 41: the same single helper every explicit path input uses (a
+      // leading `~` is expanded too).
+      const bagPath = resolveInputPath(rawPath)
       const topics = strOrUndefined(params.topics)?.split(/\s+/).filter(Boolean) ?? []
       const playArgs = ['bag', 'play', bagPath, ...(topics.length ? ['--topics', ...topics] : [])]
       const rate = numOrUndefined(params.rate) ?? 0
@@ -825,7 +832,11 @@ function makeRos2InstallTool(deps: CoreToolDeps) {
         // Measured before this change: `installer=/tmp/anything.sh` produced the
         // fishros sentence verbatim. Both the source and the landing path are
         // therefore derived from the same two values the download uses.
-        const installer = strOrUndefined(params.installer) ?? FISHROS_INSTALL_URL
+        // Round 41: `~/x.sh` is a local path too. Before this it fell into the
+        // URL branch and became `curl '~/x.sh'` (a literal `~` URL). Expansion
+        // happens BEFORE the local-vs-URL decision and BEFORE the prompt, so
+        // the prompt and the `cp` name the same absolute file.
+        const installer = expandUserPath(strOrUndefined(params.installer) ?? FISHROS_INSTALL_URL)
         const bootDir = path.join(process.env.TMPDIR ?? '/tmp', 'dsh-ros2')
         const boot = path.join(bootDir, 'fishros-install')
         // The source is user input rendered into a human prompt: bound it and
@@ -1011,7 +1022,7 @@ function makeGuiStartTool(deps: CoreToolDeps) {
     parameters: {
       app: { type: 'string', default: 'rviz2', description: 'Preset: rviz2 | rqt_graph | rqt.' },
       label: { type: 'string', default: '', description: 'Session label (default: app name).' },
-      configFile: { type: 'string', default: '', description: 'RViz2 config file (-d).' },
+      configFile: { type: 'string', default: '', description: 'RViz2 config file (-d); a relative path is resolved once against this process\'s cwd and a leading ~ is expanded.' },
       args: { type: 'string', default: '', description: 'Extra arguments, space-separated.' },
     },
     output: { schema: resultSchema, render: renderResult },
@@ -1022,7 +1033,11 @@ function makeGuiStartTool(deps: CoreToolDeps) {
       if (!deps.gui) return toolError('ros2_gui_start', command, 'GUI_UNAVAILABLE', 'GUI 管理器未启用（插件配置缺失）')
       const preset = GUI_PRESETS[app]
       if (!preset) return toolError('ros2_gui_start', command, 'UNKNOWN_APP', `未知 app：${app}（支持 rviz2/rqt_graph/rqt）`)
-      const configFile = strOrUndefined(params.configFile)
+      // Round 41: resolve the config path once, the same way every explicit
+      // path input is resolved (the GUI child inherits this process's cwd, so
+      // a relative path is unambiguous here — and `~` was never expanded).
+      const configFileRaw = strOrUndefined(params.configFile)
+      const configFile = configFileRaw ? resolveInputPath(configFileRaw) : undefined
       const extra = strOrUndefined(params.args)?.split(/\s+/).filter(Boolean) ?? []
       const label = strOrUndefined(params.label) ?? app
       // A GUI child is a child like any other: it gets the setup chain the run
@@ -1129,7 +1144,7 @@ function makeScreenshotTool(deps: CoreToolDeps) {
     description: 'Capture the X11 screen (or a window whose title contains windowTitle) to a PNG file. Returns the image path for ros2_vision_describe or attachments.',
     parameters: {
       windowTitle: { type: 'string', default: '', description: 'Optional window title substring; empty = full screen.' },
-      output: { type: 'string', default: '', description: 'Output path (absolute, or filename under the screenshot dir).' },
+      output: { type: 'string', default: '', description: 'Output path (absolute, or filename under the screenshot dir); a leading ~ is expanded to the home directory.' },
     },
     output: { schema: resultSchema, render: renderResult },
     async execute(args, exec) {
@@ -1158,7 +1173,7 @@ function makeGuiObserveTool(deps: CoreToolDeps) {
       label: { type: 'string', default: '', description: 'Session label (default: app name).' },
       windowTitle: { type: 'string', default: '', description: 'Window title substring to capture (default: label).' },
       prompt: { type: 'string', default: '', description: 'Optional instruction for the vision model.' },
-      output: { type: 'string', default: '', description: 'Screenshot output path (optional).' },
+      output: { type: 'string', default: '', description: 'Screenshot output path (optional); a leading ~ is expanded to the home directory.' },
     },
     output: { schema: resultSchema, render: renderResult },
     async execute(args, exec) {
@@ -1745,9 +1760,13 @@ export function createRos2Tools(deps: ToolDeps) {
       name: 'ros2_bag_info',
       description: 'Summarize a rosbag (`ros2 bag info <path>`): duration, message counts, topics and types.',
       parameters: {
-        path: { type: 'string', required: true, description: 'Path to the bag directory.' },
+        path: { type: 'string', required: true, description: 'Path to the bag directory (a relative path is resolved once against this process\'s cwd; a leading ~ is expanded).' },
       },
-      buildArgs: (params) => ['bag', 'info', String(params.path)],
+      // Round 41: same resolution as ros2_bag_play {path}. Before this the raw
+      // string went to the child, whose cwd is the run seam default
+      // (workspaceRoot when configured) — so the same relative name meant a
+      // different bag in the two bag tools.
+      buildArgs: (params) => ['bag', 'info', resolveInputPath(String(params.path))],
       parse: (res) => ({ info: res.stdout.trim() }),
     }),
   ]
@@ -2016,7 +2035,7 @@ function makeWorkspaceTool(deps: CoreToolDeps) {
         // workspace path would name a different file (or none) depending on
         // which tool ran next — and the prompt would show a relative path
         // instead of the file bash will actually execute.
-        const root = path.resolve(p)
+        const root = resolveInputPath(p)
         const setup = path.join(root, 'install', 'setup.bash')
         let exists = false
         try {
