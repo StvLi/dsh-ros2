@@ -489,7 +489,15 @@ function makeInterfaceCreateTool(deps: CoreToolDeps) {
       const name = String(params.name)
       const fields = String(params.fields ?? '')
       const outputRoot = strOrUndefined(params.outputRoot) ?? deps.workspaceRoot ?? ''
-      const command = `write ${outputRoot}/${pkg}/${kind}/${name}.${kind}`
+      // Resolve ONCE, before anything is displayed: `command` is the line the
+      // operator reads, so it has to name the file that is actually written.
+      // Round 41 resolved the prompt and the write but left this echo reading
+      // the raw parameter (`outputRoot: "~/ws"` displayed `write ~/ws/…` while
+      // the file went to /home/…/ws/…). The raw form survives only in the
+      // display string of the early validation failures, which never write.
+      const base = outputRoot.length > 0 ? resolveInputPath(outputRoot) : ''
+      const filePath = base.length > 0 ? path.resolve(base, pkg, kind, `${name}.${kind}`) : ''
+      const command = `write ${filePath.length > 0 ? filePath : `${outputRoot}/${pkg}/${kind}/${name}.${kind}`}`
       if (!INTERFACE_KINDS.includes(kind as (typeof INTERFACE_KINDS)[number])) {
         return toolError('ros2_interface_create', command, 'INVALID_KIND', `kind 必须是 msg/srv/action，收到 ${kind}`)
       }
@@ -502,8 +510,6 @@ function makeInterfaceCreateTool(deps: CoreToolDeps) {
       if (outputRoot.length === 0) {
         return toolError('ros2_interface_create', command, 'NO_OUTPUT_ROOT', '需要 outputRoot 参数或配置 workspaceRoot')
       }
-      const base = resolveInputPath(outputRoot)
-      const filePath = path.resolve(base, pkg, kind, `${name}.${kind}`)
       if (filePath !== base && !filePath.startsWith(`${base}${path.sep}`)) {
         return toolError('ros2_interface_create', command, 'PATH_ESCAPE', '路径越界被拒绝')
       }

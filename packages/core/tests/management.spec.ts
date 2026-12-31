@@ -161,6 +161,29 @@ describe('ros2_interface_create', () => {
     }
   })
 
+  it('resolves a ~ outputRoot once: prompt, write and the echoed command name the same file', async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), 'dsh-ros2-home-'))
+    const savedHome = process.env.HOME
+    process.env.HOME = home
+    try {
+      const env = makeEnv('allowed-once')
+      const out = await call(env, 'ros2_interface_create', { package: 'my_pkg', kind: 'msg', name: 'JointCmd', fields: 'int32 a', outputRoot: '~/ws' })
+      expect(out.ok).toBe(true)
+      const file = path.join(home, 'ws', 'my_pkg', 'msg', 'JointCmd.msg')
+      expect((out.data as { created: string }).created).toBe(file)
+      // The operator-facing command is the file that was written — not the
+      // literal `~/ws/…` this echo used to print while writing to /home/….
+      expect(out.command).toBe(`write ${file}`)
+      expect(out.command).not.toContain('~/')
+      expect(env.approvalCalls[0]?.reason).toContain(file)
+      expect(await readFile(file, 'utf8')).toBe('int32 a\n')
+    } finally {
+      if (savedHome === undefined) delete process.env.HOME
+      else process.env.HOME = savedHome
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+
   it('never overwrites an existing file', async () => {
     const root = await makePkgRoot()
     try {
