@@ -332,6 +332,17 @@ Unicode TAG 块能把任意 ASCII 拼成一段显示为空白的文本（"ASCII 
   而不是安静写进 `<captureDir>/~/shot.png`）。
   仍按 **cwd 相对** 语义保留的只有 `ros2_rosdep_check/install {paths}`（其含义就是
   "相对 `cwd` 的工作区路径"，审批提示里已点名解析后的 `cwd`）。
+- **"解析一次"现在是结构判据，不是一条约定**（第四十二轮）：第四十一轮的修法是一处一处
+  改、一处一处测，于是下一个新增的 `path` / `dir` / `out` 参数仍可以绕过 `resolveInputPath`
+  而全绿。`packages/dsh-ros2/tests/path-params.spec.ts` 现在把 81 个工具的全部 **32 个
+  显式路径参数**逐个用 `~/dsh-r42-<key>` 哨兵驱动**已构建的 `lib/`**，断言到达子进程 argv /
+  审批提示 / GUI spawner / VLM provider 的就是那个展开后的绝对串，且**不出现**字面
+  `~/…` 或 `<cwd>/~/…`（旧形状）。同时修正一处第四十一轮漏掉的回声：
+  `ros2_interface_create` 返回的 `command` 原本仍打印 `<outputRoot>/<pkg>/…` 里的**原始**
+  `outputRoot`（`~/ws` 原样显示），而提示与真正写入的文件都已是解析后的绝对路径——
+  现在回声也取自解析后的 `filePath`。两类参数被显式登记为例外：`ros2_rosdep_check/install
+  {paths}`（按契约保持 cwd 相对）与 `cwd`（由运行缝 `resolveWorkingDirectory` 解析；
+  测试里的 stub 按 `makeRun` 的形状模拟这一步）。
 - VLM 上传前**限大小**（第二十四轮）：上一条只回答了"是不是图片"，没回答"有多少"。
   头部判定通过之后，整个文件被 `readFile` 读进内存、base64（4/3）后一次性 POST——
   实测 300 MB 文件在 400 ms 内拉高 **~700 MB RSS**，再大就直接把宿主 agent 进程
