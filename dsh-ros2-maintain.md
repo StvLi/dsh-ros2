@@ -11381,7 +11381,7 @@ $ ros2_interface_create {package:'p', kind:'msg', name:'N', fields:'bool a', out
 | CI（合入后 push→main） | 匿名 `commits/044806b/check-runs` → **5/5 success**：`check (22)` / `check (24)` / `analyze (javascript-typescript)` / `analyze (python)` / `audit`（11:38Z = 19:38 CST） |
 | 本地自检顺序 | `pnpm -r build`（9/9）→ `pnpm -r test`（669 passed + 1 skipped，rc=0）→ `pnpm -r typecheck`（9/9 Done） |
 | 新增文件 | `packages/dsh-ros2/tests/path-params.spec.ts`（264 行，35 用例） |
-| 改动文件 | `packages/core/src/tools.ts`（+9/−3）· `packages/core/tests/management.spec.ts`（+23）· `docs/safety.md`（+14） |
+| 改动文件 | `packages/core/src/tools.ts`（+9/−3）· `packages/core/tests/management.spec.ts`（+23）· `docs/safety.md`（+11） |
 | 工作树 | 干净；`lib/` 已按新源码重建（所以活进程 `contentDrifted: true`，见 §47.7） |
 
 ### 47.7 step 4：dsh-phoenix —— 活进程由宿主机重启带到了"第四十一轮"，本轮修复尚未加载
